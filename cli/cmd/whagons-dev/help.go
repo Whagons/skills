@@ -127,6 +127,7 @@ const skillsHelp = `SKILL COMMANDS
   whagons-dev skills install [--targets all|LIST]
   whagons-dev skills update
   whagons-dev skills status
+  whagons-dev skills adopt <name>... | --all
   whagons-dev skills delete <name-or-id>
 
 Compatibility
@@ -210,6 +211,7 @@ const fullReference = `ALL COMMANDS
   whagons-dev skills install [--targets all|LIST]
   whagons-dev skills update
   whagons-dev skills status
+  whagons-dev skills adopt <name>... | --all
   whagons-dev skills install-codex [--dir DIR]
   whagons-dev skills update-codex [--dir DIR]
   whagons-dev skills delete <name-or-id>
@@ -268,7 +270,9 @@ if longer).
   all       agents, claude
 
 Canonical copies live in ~/.whagons-dev/skills. Does not overwrite existing
-user-owned skill directories.
+user-owned skill directories; 'skills status' lists any that hide a synced
+skill, and 'skills adopt' backs them up and links the synced version.
+install-codex and update-codex add the agents target and keep the others.
 `,
 	"environment": `ENVIRONMENT
 

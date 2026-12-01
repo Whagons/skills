@@ -537,6 +537,13 @@ func skillMetadataRevision(skills []Skill) string {
 }
 
 func installAndRememberSkills(client *Client, apiKey string, targets []string) error {
+	return installAndRememberSkillsAdopting(client, apiKey, targets, false)
+}
+
+// installAndRememberSkillsAdopting saves targets as an explicit, current
+// choice. With adopt, plain local copies that hide synced skills are backed up
+// and replaced; that runs once, when an old config is migrated.
+func installAndRememberSkillsAdopting(client *Client, apiKey string, targets []string, adopt bool) error {
 	targets, err := normalizeTargets(targets)
 	if err != nil {
 		return err
@@ -547,9 +554,15 @@ func installAndRememberSkills(client *Client, apiKey string, targets []string) e
 	config, _ := readConfig()
 	previousTargets := append([]string(nil), config.SkillTargets...)
 	config.SkillTargets = targets
+	config.SkillTargetsVersion = currentSkillTargetsVersion
 	result, err := syncManagedSkills(client, apiKey, &config, targets)
 	if err != nil {
 		return err
+	}
+	if adopt {
+		if err := adoptSyncConflicts(&result, time.Now()); err != nil {
+			return err
+		}
 	}
 	if err := writeConfig(config); err != nil {
 		return err
@@ -639,6 +652,7 @@ func reportSkillSync(result SkillSyncResult, targets []string) {
 	for target, links := range result.Links {
 		if len(links.Conflicts) > 0 {
 			fmt.Printf("! %s kept existing user-owned skills: %s\n", target, strings.Join(links.Conflicts, ", "))
+			fmt.Printf("  These hide the synced versions. Replace them with: whagons-dev skills adopt %s\n", strings.Join(links.Conflicts, " "))
 		}
 	}
 }
@@ -655,6 +669,19 @@ func printSkillStatus() error {
 		fmt.Printf("Background interval: %s\n", time.Duration(config.SyncIntervalSeconds)*time.Second)
 	}
 	fmt.Printf("Automatic CLI updates: %t\n", config.AutoSelfUpdate)
+	conflicts := integrationConflicts(config)
+	targets := make([]string, 0, len(conflicts))
+	for target := range conflicts {
+		targets = append(targets, target)
+	}
+	sort.Strings(targets)
+	for _, target := range targets {
+		if len(conflicts[target]) == 0 {
+			continue
+		}
+		fmt.Printf("! %s: local copies hide synced skills: %s\n", target, strings.Join(conflicts[target], ", "))
+		fmt.Printf("  Replace them (old copies are backed up): whagons-dev skills adopt --all\n")
+	}
 	status, err := startupStatus()
 	if err != nil {
 		return err

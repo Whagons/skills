@@ -46,6 +46,7 @@ func runSetup(args []string) error {
 	if err := withClient(func(client *Client, apiKey string, config Config) error {
 		previousTargets := append([]string(nil), config.SkillTargets...)
 		config.SkillTargets = targets
+		config.SkillTargetsVersion = currentSkillTargetsVersion
 		config.SyncIntervalSeconds = int(interval.Seconds())
 		config.AutoSelfUpdate = !*noAutoUpdate
 		if config.AutoSelfUpdate && config.LastSelfUpdate == "" {

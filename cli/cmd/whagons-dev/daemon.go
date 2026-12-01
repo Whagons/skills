@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -89,6 +90,7 @@ func syncConfiguredOnce() (string, error) {
 	if apiKey == "" {
 		return "", errors.New("CLI is logged out; run whagons-dev auth login")
 	}
+	migrated := migrateSkillTargets(&config)
 	targets := config.SkillTargets
 	if len(targets) == 0 {
 		targets = []string{"agents"}
@@ -102,7 +104,16 @@ func syncConfiguredOnce() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if len(result.Removed) > 0 || len(result.Preserved) > 0 || len(result.Skipped) > 0 {
+	if migrated {
+		fmt.Printf("%s skill targets updated to: %s\n", time.Now().Format(time.RFC3339), strings.Join(targets, ", "))
+		if err := adoptSyncConflicts(&result, time.Now()); err != nil {
+			return "", err
+		}
+		if err := writeConfig(config); err != nil {
+			return "", err
+		}
+	}
+	if migrated || len(result.Removed) > 0 || len(result.Preserved) > 0 || len(result.Skipped) > 0 {
 		reportSkillSync(result, targets)
 	}
 	return result.Revision, nil

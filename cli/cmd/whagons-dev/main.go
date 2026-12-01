@@ -22,7 +22,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-
 )
 
 const (
@@ -32,13 +31,14 @@ const (
 )
 
 type Config struct {
-	APIKey              string   `json:"apiKey,omitempty"`
+	APIKey string `json:"apiKey,omitempty"`
 	// APIURL overrides the vault API endpoint. When empty the API is served
 	// from the vault app's origin (AppURL, default https://skills.whagons.com).
 	APIURL              string   `json:"apiURL,omitempty"`
 	AppURL              string   `json:"appURL,omitempty"`
 	ManagementKey       string   `json:"managementKey,omitempty"`
 	SkillTargets        []string `json:"skillTargets,omitempty"`
+	SkillTargetsVersion int      `json:"skillTargetsVersion,omitempty"`
 	SyncIntervalSeconds int      `json:"syncIntervalSeconds,omitempty"`
 	AutoSelfUpdate      bool     `json:"autoSelfUpdate,omitempty"`
 	LastSelfUpdate      string   `json:"lastSelfUpdate,omitempty"`
@@ -145,6 +145,9 @@ func run(args []string) error {
 	case "skills":
 		if command == "status" {
 			return printSkillStatus()
+		}
+		if command == "adopt" {
+			return runSkillsAdopt(rest)
 		}
 		return withClient(func(client *Client, apiKey string, _ Config) error {
 			return runSkills(client, apiKey, command, rest)
@@ -365,11 +368,12 @@ func runSkills(client *Client, apiKey, command string, args []string) error {
 		return installAndRememberSkills(client, apiKey, targets)
 	case "update":
 		config, _ := readConfig()
+		migrated := migrateSkillTargets(&config)
 		targets := config.SkillTargets
 		if len(targets) == 0 {
 			targets = []string{"agents"}
 		}
-		return installAndRememberSkills(client, apiKey, targets)
+		return installAndRememberSkillsAdopting(client, apiKey, targets, migrated)
 	case "install-codex", "update-codex":
 		fs := flag.NewFlagSet("skills "+command, flag.ContinueOnError)
 		dir := fs.String("dir", "", "custom Codex skills directory (legacy override)")
@@ -379,7 +383,11 @@ func runSkills(client *Client, apiKey, command string, args []string) error {
 		if *dir != "" {
 			return installManagedSkillsToCustomDir(client, apiKey, *dir)
 		}
-		return installAndRememberSkills(client, apiKey, []string{"agents"})
+		// Add the portable target; keep the other saved targets. Replacing the
+		// saved list here used to drop Claude from every later sync.
+		config, _ := readConfig()
+		migrated := migrateSkillTargets(&config)
+		return installAndRememberSkillsAdopting(client, apiKey, withTarget(config.SkillTargets, "agents"), migrated)
 	case "delete":
 		if len(args) < 1 {
 			return errors.New("missing skill name or id")
