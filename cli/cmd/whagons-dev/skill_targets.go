@@ -1,0 +1,199 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+// currentSkillTargetsVersion marks configs whose saved targets are known to
+// be complete. Version 0 configs may have been narrowed to ["agents"] by the
+// old `skills install-codex`/`update-codex`, which replaced the saved list
+// instead of adding to it. Claude Code reads only ~/.claude/skills, so those
+// machines silently stopped giving Claude team skills.
+const currentSkillTargetsVersion = 1
+
+// migrateSkillTargets adds every detected agent to a version 0 config once.
+// It reports whether the config changed. Choices saved afterwards by setup or
+// `skills install --targets` carry the current version and are left alone.
+func migrateSkillTargets(config *Config) bool {
+	if config.SkillTargetsVersion >= currentSkillTargetsVersion {
+		return false
+	}
+	combined := append(append([]string(nil), config.SkillTargets...), detectedTargets()...)
+	targets, err := normalizeTargets(combined)
+	if err != nil || len(targets) == 0 {
+		targets = []string{"agents"}
+	}
+	config.SkillTargets = targets
+	config.SkillTargetsVersion = currentSkillTargetsVersion
+	return true
+}
+
+// withTarget returns targets plus name, keeping the canonical order.
+func withTarget(targets []string, name string) []string {
+	combined, err := normalizeTargets(append(append([]string(nil), targets...), name))
+	if err != nil {
+		return []string{name}
+	}
+	return combined
+}
+
+func replacedCopiesDir() string {
+	return filepath.Join(filepath.Dir(managedSkillsDir()), "skill-backups", "replaced-copies")
+}
+
+// adoptUserCopies replaces plain skill directories that block a managed link
+// with that link. Each directory is moved to the backup folder first, so
+// nothing is deleted. It returns the names it replaced and the backup folder.
+func adoptUserCopies(store, targetName string, names []string, now time.Time) ([]string, string, error) {
+	if len(names) == 0 {
+		return nil, "", nil
+	}
+	targetDir, err := integrationTarget(targetName)
+	if err != nil {
+		return nil, "", err
+	}
+	backupDir := filepath.Join(replacedCopiesDir(), now.UTC().Format("20060102T150405Z"), targetName)
+	if err := os.MkdirAll(backupDir, 0o700); err != nil {
+		return nil, "", err
+	}
+	var adopted []string
+	for _, name := range names {
+		source := filepath.Join(store, name)
+		if _, err := os.Stat(filepath.Join(source, "SKILL.md")); err != nil {
+			continue
+		}
+		destination := filepath.Join(targetDir, name)
+		info, err := os.Lstat(destination)
+		if err != nil || sameResolvedPath(destination, source) {
+			continue
+		}
+		if info.Mode()&os.ModeSymlink != 0 || isDirectoryLink(info.Mode()) {
+			// A link the user pointed elsewhere on purpose; leave it.
+			continue
+		}
+		if err := os.Rename(destination, filepath.Join(backupDir, name)); err != nil {
+			return adopted, backupDir, fmt.Errorf("back up %s: %w", destination, err)
+		}
+		if err := createDirectoryLink(source, destination); err != nil {
+			return adopted, backupDir, fmt.Errorf("link %s: %w", name, err)
+		}
+		adopted = append(adopted, name)
+	}
+	if len(adopted) == 0 {
+		_ = os.Remove(backupDir)
+		_ = os.Remove(filepath.Dir(backupDir))
+	}
+	return adopted, backupDir, nil
+}
+
+// adoptSyncConflicts replaces the conflicts a sync reported and clears them
+// from the result.
+func adoptSyncConflicts(result *SkillSyncResult, now time.Time) error {
+	targets := make([]string, 0, len(result.Links))
+	for target := range result.Links {
+		targets = append(targets, target)
+	}
+	sort.Strings(targets)
+	for _, target := range targets {
+		links := result.Links[target]
+		adopted, backupDir, err := adoptUserCopies(managedSkillsDir(), target, links.Conflicts, now)
+		if len(adopted) > 0 {
+			fmt.Printf("✓ %s: replaced local copies with synced skills: %s (old copies in %s)\n", target, strings.Join(adopted, ", "), backupDir)
+			links.Conflicts = without(links.Conflicts, adopted)
+			links.Linked = append(links.Linked, adopted...)
+			result.Links[target] = links
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func without(values, remove []string) []string {
+	drop := map[string]bool{}
+	for _, value := range remove {
+		drop[value] = true
+	}
+	var kept []string
+	for _, value := range values {
+		if !drop[value] {
+			kept = append(kept, value)
+		}
+	}
+	return kept
+}
+
+// integrationConflicts lists, per target, the synced skills that a plain local
+// directory is hiding from that agent. It needs no network access.
+func integrationConflicts(config Config) map[string][]string {
+	conflicts := map[string][]string{}
+	if config.ManagementKey == "" {
+		return conflicts
+	}
+	store := managedSkillsDir()
+	active, err := managedActiveNames(store, config.ManagementKey)
+	if err != nil {
+		return conflicts
+	}
+	for _, target := range config.SkillTargets {
+		targetDir, err := integrationTarget(target)
+		if err != nil {
+			continue
+		}
+		for name := range active {
+			destination := filepath.Join(targetDir, name)
+			if _, err := os.Lstat(destination); err != nil {
+				continue
+			}
+			if !sameResolvedPath(destination, filepath.Join(store, name)) {
+				conflicts[target] = append(conflicts[target], name)
+			}
+		}
+		sort.Strings(conflicts[target])
+	}
+	return conflicts
+}
+
+// runSkillsAdopt implements `whagons-dev skills adopt [--all | NAME...]`.
+func runSkillsAdopt(args []string) error {
+	config, err := readConfig()
+	if err != nil {
+		return err
+	}
+	all := len(args) == 1 && args[0] == "--all"
+	if len(args) == 0 {
+		return fmt.Errorf("name the skills to replace, or pass --all")
+	}
+	wanted := map[string]bool{}
+	for _, name := range args {
+		wanted[name] = true
+	}
+	now := time.Now()
+	replaced := 0
+	for target, names := range integrationConflicts(config) {
+		var selected []string
+		for _, name := range names {
+			if all || wanted[name] {
+				selected = append(selected, name)
+			}
+		}
+		adopted, backupDir, err := adoptUserCopies(managedSkillsDir(), target, selected, now)
+		if len(adopted) > 0 {
+			replaced += len(adopted)
+			fmt.Printf("✓ %s: replaced %s (old copies in %s)\n", target, strings.Join(adopted, ", "), backupDir)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if replaced == 0 {
+		fmt.Println("Nothing to replace; every synced skill is already linked.")
+	}
+	return nil
+}
