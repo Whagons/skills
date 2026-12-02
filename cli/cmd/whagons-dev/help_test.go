@@ -48,6 +48,8 @@ func TestRootHelpExplainsTheCLIAndQuickStart(t *testing.T) {
 		"SKILLS & AGENTS",
 		"SECRETS & ACCESS",
 		"whagons-dev help <topic>",
+		"whagons-dev skills report",
+		"projects",
 	)
 }
 
@@ -85,7 +87,8 @@ func TestFullReferenceListsEveryPublicCommand(t *testing.T) {
 		"setup", "update", "startup install", "daemon", "auth login", "auth set-key",
 		"auth status", "auth logout", "skills list", "skills get", "skills copy",
 		"skills publish", "skills sync", "skills install", "skills update", "skills status",
-		"skills install-codex", "skills update-codex", "skills delete", "api-keys list",
+		"skills install-codex", "skills update-codex", "skills delete", "skills report",
+		"skills feedback", "skills resolve", "skills move", "projects list", "api-keys list",
 		"api-keys revoke", "credentials list", "credentials set", "credentials delete",
 		"credentials exec", "version", "help",
 	} {

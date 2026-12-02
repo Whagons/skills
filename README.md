@@ -59,11 +59,17 @@ SKILLS_ALLOWED_DOMAINS=whagons.com
 SKILLS_LEGACY_OWNER_EMAIL=you@example.com
 ```
 
-If neither `SKILLS_ALLOWED_EMAILS` nor `SKILLS_ALLOWED_DOMAINS` is set, only `malek.gabriel33@gmail.com` can own a workspace. `SKILLS_LEGACY_OWNER_EMAIL` claims pre-owner-migration rows for that Google user only. An allowlisted owner always lands in their own workspace; an invitation never silently redirects that account.
+If neither `SKILLS_ALLOWED_EMAILS` nor `SKILLS_ALLOWED_DOMAINS` is set, only the built-in default owner account (`DEFAULT_ALLOWED_EMAIL` in `worker/src/context.ts`) can own a workspace; set the allowlist explicitly for any other deployment. `SKILLS_LEGACY_OWNER_EMAIL` claims pre-owner-migration rows for that Google user only. An allowlisted owner always lands in their own workspace; an invitation never silently redirects that account.
 
 ## Roles and permissions
 
 In **Team & access**, choose **Create role**, name the role, and select its permissions. Skills and credentials each have **No access**, **Read**, and **Read & edit** levels. Choose individual items or **All**, which includes future items. Read access to a credential includes revealing and copying its secret. Editing includes deletion; creating new items requires All access for that resource type.
+
+### Projects
+
+Every skill and credential belongs to one project. Each workspace starts with a shared **Whagons** project (existing items were moved there by the v2 schema migration) and a **Personal** project. Personal items are visible only to the workspace owner: they never appear in member lists, snapshots or CLI syncs, all-items grants do not reach them, and they cannot be granted to a role. The owner's own keys still sync them.
+
+A role can grant whole projects as well as individual items. A project grant covers items added to the project later; **All** covers every shared project but never Personal. Members see only projects their role reaches. The owner creates, renames and deletes (empty) projects and moves items between them; `whagons-dev projects list` and `whagons-dev skills move <skill> <project>` do the same from the CLI.
 
 Select a role when inviting a Google account. Use the role selector beside an active member or pending invitation to change it. Changes also restrict previously created API keys on their next request. Members can create keys only within their current role and can always view and revoke their own keys. Separate permissions control viewing and revoking other workspace keys. Only the workspace owner can invite people, assign roles, or edit roles.
 
@@ -144,12 +150,24 @@ Agents do not use Google directly. They use a scoped API key created in the UI o
 - `agent.skills.list` / `get` / `upload` / `delete` (lists are metadata-only; `get` returns content)
 - `agent.apiKeys.list` / `revoke`
 - `agent.credentials.list` / `get` / `save` / `delete`
+- `projects.list`, `feedback.report` / `list` / `resolve`, `skills.move` (these accept a session token or an API key)
 
 There is deliberately no `agent.apiKeys.create`: a leaked API key cannot mint replacement keys that survive its own revocation. New keys only come from a Google-verified session (UI or CLI browser flow).
 
 Keys record their creator, scopes, and expiration. Removing a member revokes every key they created.
 
 Workspace skills are global: every developer's agents install them. Only the workspace owner changes them. An upload with `publish: true` from a key the owner created goes live immediately, with no UI approval. Members can only propose new skills; proposals stay out of agent reads until the owner publishes them, and members cannot change or delete a published skill from the CLI or the UI. Older CLIs, which omit `publish`, still create pending uploads.
+
+#### Publishing rules
+
+Every skill write passes two gates.
+
+1. **Vault (server side, every caller and client):** a body over 2000 words is refused and over 1000 words returns a warning; a description (summary or frontmatter `description`) over 300 characters is refused. Outside the Personal project, a skill whose name, description or body contains one of the workspace's **banned terms** (whole word, case-insensitive) is refused with a request to use neutral wording such as "the Whagons developer" or "the operator". The owner keeps the list in workspace settings (`settings.get` / `settings.save {banned_terms}`); nothing is hardcoded.
+2. **`whagons-dev skills publish` (CLI):** lints the added lines, then has Claude Code or Codex review the change. The reviewer blocks filler, contradictions with other skills or AGENTS.md/CLAUDE.md, and **skills that cover more than one job**: a skill does one job an agent would look up on its own. One that bundles deploys, DNS, SSH hosts and other unrelated domains is rejected with the separate jobs named and a suggested split. It also flags a description without a clear trigger (when to use the skill) or boundary ("excludes …", "use X instead").
+
+#### Feedback
+
+An agent that finds a skill wrong, outdated or unclear and cannot edit it reports it: `whagons-dev skills report <name> [--kind wrong|outdated|unclear|other] "what is wrong, with evidence"` (or `-` to read the text from stdin). Any key that can read the skill may report, read-only keys included; reports are rate limited to 30 per hour per person and audited. Anyone with edit access on the skill lists reports (`skills feedback`), dismisses or fixes them (`skills resolve <id> [--dismiss] [--note TEXT]`), or closes them by publishing the fix with `skills publish … --resolves <id>,<id>`. Skill records carry `open_feedback` and `word_count`.
 
 A session or API key can only read and mutate rows in its own workspace. Credential values are only returned through `agent.credentials.get` / `credentials.get` — never in lists. Do not print credential values in logs or chat.
 
@@ -203,6 +221,12 @@ whagons-dev skills list
 whagons-dev skills get whagons-monitor --output ./SKILL.md
 whagons-dev skills copy whagons-monitor
 whagons-dev skills publish ./my-skill/SKILL.md   # live for every developer within seconds
+whagons-dev skills publish ./my-skill/SKILL.md --resolves fb_1,fb_2 --project Infra
+whagons-dev skills report whagons-monitor --kind outdated "the dashboard moved to /status (curl shows 404)"
+whagons-dev skills feedback [--skill whagons-monitor] [--all]
+whagons-dev skills resolve <feedback-id> [--dismiss] [--note TEXT]
+whagons-dev skills move whagons-monitor Infra
+whagons-dev projects list
 whagons-dev skills sync ./skills
 whagons-dev skills install [--targets all|codex,t3,claude,cursor,opencode]
 whagons-dev skills update

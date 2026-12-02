@@ -448,6 +448,29 @@ Timestamps are ISO-8601 strings, so they sort lexically. Booleans are 0 or 1.
 Schema changes are numbered migrations run in the DO constructor inside
 `blockConcurrencyWhile`.
 
+**Schema v2 (projects and feedback).** Append-only migration in
+`worker/src/schema.ts`:
+
+```
+skill_projects(id PK, workspace_owner_id, name, name_key, personal 0|1, created_at, updated_at)
+  UNIQUE (workspace_owner_id, name_key); UNIQUE (workspace_owner_id) WHERE personal = 1
+skills + project_id, word_count;  skill_credentials + project_id
+skill_access_role_grants(role_id, workspace_owner_id, kind project|skill|credential, target_id)
+  PK (role_id, kind, target_id)
+skill_feedback(id PK, workspace_owner_id, skill_id, kind, body, status open|fixed|dismissed,
+               author, author_id, api_key_id, skill_revision, created_at, resolved_at, resolved_by, note)
+skill_workspace_settings(workspace_owner_id, key, value /*JSON*/, updated_at) PK (workspace_owner_id, key)
+```
+
+The migration creates a "Whagons" and a "Personal" project per existing
+workspace, assigns every existing item to Whagons, and copies the JSON
+`skill_ids`/`credential_ids` of each role into grant rows. The grant table is
+then the source of truth; saved role policies keep only scopes and `all_*`
+flags. Counts (`open_feedback`, per-project counts) are queried, not stored;
+`word_count` is computed when content is written, like `content_hash`, and
+backfilled on startup for older rows. The same backfill runs after
+`/admin/import`; exports carry the new tables under `bundle.vault`.
+
 ## 7. Migration from Gonvex
 
 Tool: `tools/migrate/` (Node, no dependencies).

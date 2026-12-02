@@ -6,7 +6,7 @@ import (
 )
 
 var helpGroups = map[string]bool{
-	"auth": true, "skills": true, "api-keys": true, "credentials": true, "startup": true,
+	"auth": true, "skills": true, "api-keys": true, "credentials": true, "startup": true, "projects": true,
 }
 
 // handleHelpRequest resolves help before command dispatch, so asking for help
@@ -90,6 +90,7 @@ SKILLS & AGENTS
   skills         List, publish, install, and update skills
   startup        Manage background skill synchronization
   daemon         Run synchronization directly
+  projects       List the projects that group skills and credentials
 
 SECRETS & ACCESS
   auth           Log in, check status, or log out
@@ -104,13 +105,16 @@ CLI
   whagons-dev help <topic>    Group or command help
   whagons-dev help all        Complete command list
 
+If a skill is wrong or outdated and you cannot edit it, report it:
+  whagons-dev skills report <name> "what is wrong, and the evidence"
+
 Secrets are not printed by default. Managed sync never overwrites an existing
 user-owned skill directory.
 `
 
 const helpTopics = `Available help topics
 
-  setup  update  startup  daemon  auth  skills  api-keys  credentials
+  setup  update  startup  daemon  auth  skills  projects  api-keys  credentials
   targets  environment  examples  version  all
 
 Use: whagons-dev help <topic>
@@ -123,6 +127,12 @@ const skillsHelp = `SKILL COMMANDS
   whagons-dev skills get <name-or-id> [--output FILE]
   whagons-dev skills copy <name-or-id>
   whagons-dev skills publish <SKILL.md> [--name NAME] [--id ID] [--summary TEXT]
+      [--resolves ID,ID] [--project NAME]
+  whagons-dev skills report <name> [--kind wrong|outdated|unclear|other] <text...>
+  whagons-dev skills report <name> [--kind KIND] -        (text from stdin)
+  whagons-dev skills feedback [--skill NAME] [--all]
+  whagons-dev skills resolve <id> [--dismiss] [--note TEXT]
+  whagons-dev skills move <skill> <project>
   whagons-dev skills sync [DIR]
   whagons-dev skills install [--targets all|LIST]
   whagons-dev skills update
@@ -140,6 +150,35 @@ repeated lines, and has Claude Code or Codex (or WHAGONS_DEV_REVIEW_COMMAND)
 block slop and contradictions with other skills and AGENTS.md/CLAUDE.md.
 Only the workspace owner's key publishes; other keys submit pending
 proposals and cannot change published skills. "upload" is an alias.
+
+The vault also checks every publish: a body over 2000 words or a description
+over 300 characters is refused (over 1000 words warns), and outside the
+Personal project the workspace's banned terms are refused. The reviewer
+blocks a skill that bundles unrelated jobs, or whose description has no
+clear trigger or "use X instead" boundary.
+
+Feedback
+  When a skill is wrong, outdated or unclear and you cannot edit it, report
+  it with "skills report" (any key that can read the skill, read-only keys
+  included). Say what is wrong and the evidence (command output, file path).
+  Maintainers list open reports with "skills feedback", fix the skill and
+  publish with --resolves ID to close them, or "skills resolve" them.
+
+Projects
+  Skills and credentials belong to projects ("whagons-dev projects list").
+  Roles can grant whole projects. The owner's Personal project is never
+  shared. "skills move" is owner only.
+`
+
+const projectsHelp = `PROJECT COMMANDS
+
+  whagons-dev projects list
+  whagons-dev skills move <skill> <project>
+
+Lists the projects your key can see, with counts of the skills and
+credentials in each that you can read. Members see only projects their role
+reaches; the owner's Personal project is never shown to members. Create,
+rename and delete projects in the Skills Vault (owner only).
 `
 
 const authHelp = `AUTH COMMANDS
@@ -207,6 +246,11 @@ const fullReference = `ALL COMMANDS
   whagons-dev skills get <name-or-id> [--output FILE]
   whagons-dev skills copy <name-or-id>
   whagons-dev skills publish <SKILL.md> [--name NAME] [--id ID] [--summary TEXT]
+      [--resolves ID,ID] [--project NAME]
+  whagons-dev skills report <name> [--kind wrong|outdated|unclear|other] <text...|->
+  whagons-dev skills feedback [--skill NAME] [--all]
+  whagons-dev skills resolve <id> [--dismiss] [--note TEXT]
+  whagons-dev skills move <skill> <project>
   whagons-dev skills sync [DIR]
   whagons-dev skills install [--targets all|LIST]
   whagons-dev skills update
@@ -215,6 +259,8 @@ const fullReference = `ALL COMMANDS
   whagons-dev skills install-codex [--dir DIR]
   whagons-dev skills update-codex [--dir DIR]
   whagons-dev skills delete <name-or-id>
+
+  whagons-dev projects list
 
   whagons-dev api-keys list
   whagons-dev api-keys revoke <id>
@@ -230,6 +276,7 @@ var helpPages = map[string]string{
 	"all":         fullReference,
 	"help":        helpTopics,
 	"skills":      skillsHelp,
+	"projects":    projectsHelp,
 	"auth":        authHelp,
 	"credentials": credentialsHelp,
 	"api-keys":    apiKeysHelp,
@@ -313,9 +360,10 @@ directories. Signed, unchanged managed skills are pruned after vault deletion.
 }
 
 func init() {
-	for _, command := range []string{"list", "get", "copy", "publish", "sync", "update", "status", "install-codex", "update-codex", "delete"} {
+	for _, command := range []string{"list", "get", "copy", "publish", "sync", "update", "status", "install-codex", "update-codex", "delete", "report", "feedback", "resolve", "move"} {
 		helpPages["skills "+command] = skillsHelp
 	}
+	helpPages["projects list"] = projectsHelp
 	for _, command := range []string{"login", "set-key", "status", "logout"} {
 		helpPages["auth "+command] = authHelp
 	}

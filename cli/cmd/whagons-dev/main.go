@@ -63,6 +63,11 @@ type Skill struct {
 	// Agent uploads always land unapproved, and re-uploading an already
 	// approved skill resets it, so this must be surfaced to the caller.
 	Approved bool `json:"approved"`
+	// Set by vaults with projects and feedback (older vaults omit them).
+	ProjectID    string   `json:"project_id,omitempty"`
+	WordCount    int      `json:"word_count,omitempty"`
+	OpenFeedback int      `json:"open_feedback,omitempty"`
+	Warnings     []string `json:"warnings,omitempty"`
 }
 
 type APIKeyRecord struct {
@@ -155,6 +160,10 @@ func run(args []string) error {
 	case "api-keys":
 		return withClient(func(client *Client, apiKey string, _ Config) error {
 			return runAPIKeys(client, apiKey, command, rest)
+		})
+	case "projects":
+		return withClient(func(client *Client, apiKey string, _ Config) error {
+			return runProjects(client, apiKey, command, rest)
 		})
 	case "credentials":
 		return withClient(func(client *Client, apiKey string, _ Config) error {
@@ -281,10 +290,20 @@ func runSkills(client *Client, apiKey, command string, args []string) error {
 		if err := client.Query("agent.skills.list", map[string]any{"apiKey": apiKey}, &skills); err != nil {
 			return err
 		}
+		projects := projectNames(client, apiKey)
 		for _, skill := range skills {
-			fmt.Printf("%s\t%s\t%s\n", skill.Name, skill.ID, skill.Summary)
+			project := firstNonEmpty(projects[skill.ProjectID], skill.ProjectID, "-")
+			fmt.Printf("%s\t%s\t%s\t%s\n", skill.Name, skill.ID, project, skill.Summary)
 		}
 		return nil
+	case "report":
+		return reportSkillFeedback(client, apiKey, args, stdinReader)
+	case "feedback":
+		return listSkillFeedback(client, apiKey, args)
+	case "resolve":
+		return resolveSkillFeedback(client, apiKey, args)
+	case "move":
+		return moveSkill(client, apiKey, args)
 	case "get":
 		fs := flag.NewFlagSet("skills get", flag.ContinueOnError)
 		output := fs.String("output", "", "output file")
@@ -325,13 +344,15 @@ func runSkills(client *Client, apiKey, command string, args []string) error {
 		name := fs.String("name", "", "skill name")
 		id := fs.String("id", "", "skill id")
 		summary := fs.String("summary", "", "skill summary")
+		resolves := fs.String("resolves", "", "comma-separated feedback ids this publish fixes")
+		project := fs.String("project", "", "project for a new skill (owner: also moves an existing one)")
 		if err := parseInterspersed(fs, args); err != nil {
 			return err
 		}
 		if fs.NArg() < 1 {
 			return errors.New("missing SKILL.md file")
 		}
-		skill, err := publishSkill(client, apiKey, fs.Arg(0), *id, *name, *summary)
+		skill, err := publishSkillWith(client, apiKey, fs.Arg(0), *id, *name, *summary, publishOptions{Resolves: splitIDs(*resolves), Project: *project})
 		if err != nil {
 			return err
 		}

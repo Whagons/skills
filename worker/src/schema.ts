@@ -2,6 +2,55 @@
 // names match the Gonvex Postgres tables so migration is a direct copy; the
 // additions (name_key, content_r2_key, audit_events, vault_meta) are new.
 
+// Every workspace that owns anything: owners, and owners of items, roles and
+// members (rows imported from Gonvex may predate skill_users.can_own).
+const WORKSPACES = `select owner_id as w from skill_users where can_own = 1
+  union select owner_id from skills union select owner_id from skill_credentials
+  union select workspace_owner_id from skill_access_roles union select workspace_owner_id from skill_workspace_members`;
+const NOW = `strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`;
+
+// Idempotent: creates missing default and personal projects, assigns items
+// without a project to the workspace's default project, and copies legacy
+// JSON role grants (skill_ids / credential_ids) into skill_access_role_grants.
+// Runs in migration v2 and after every admin import.
+export function backfillStatements(): string[] {
+  return [
+    `insert into skill_projects (id, workspace_owner_id, name, name_key, personal, created_at, updated_at)
+     select 'proj_' || lower(hex(randomblob(16))), w.w, 'Whagons', 'whagons', 0, ${NOW}, ${NOW} from (${WORKSPACES}) w
+     where w.w <> '' and not exists (select 1 from skill_projects p where p.workspace_owner_id = w.w and p.personal = 0)
+       and not exists (select 1 from skill_projects p where p.workspace_owner_id = w.w and p.name_key = 'whagons')`,
+    `insert into skill_projects (id, workspace_owner_id, name, name_key, personal, created_at, updated_at)
+     select 'proj_' || lower(hex(randomblob(16))), w.w, 'Personal', 'personal', 1, ${NOW}, ${NOW} from (${WORKSPACES}) w
+     where w.w <> '' and not exists (select 1 from skill_projects p where p.workspace_owner_id = w.w and p.personal = 1)
+       and not exists (select 1 from skill_projects p where p.workspace_owner_id = w.w and p.name_key = 'personal')`,
+    `update skills set project_id = (select p.id from skill_projects p where p.workspace_owner_id = skills.owner_id and p.personal = 0
+       order by p.created_at, p.id limit 1)
+     where project_id = '' or project_id not in (select id from skill_projects p where p.workspace_owner_id = skills.owner_id)`,
+    `update skill_credentials set project_id = (select p.id from skill_projects p where p.workspace_owner_id = skill_credentials.owner_id and p.personal = 0
+       order by p.created_at, p.id limit 1)
+     where project_id = '' or project_id not in (select id from skill_projects p where p.workspace_owner_id = skill_credentials.owner_id)`,
+    `insert or ignore into skill_access_role_grants (role_id, workspace_owner_id, kind, target_id)
+     select r.id, r.workspace_owner_id, 'skill', j.value from skill_access_roles r, json_each(r.policy, '$.skill_ids') j
+     where json_valid(r.policy) and json_type(r.policy, '$.skill_ids') = 'array'`,
+    `insert or ignore into skill_access_role_grants (role_id, workspace_owner_id, kind, target_id)
+     select r.id, r.workspace_owner_id, 'credential', j.value from skill_access_roles r, json_each(r.policy, '$.credential_ids') j
+     where json_valid(r.policy) and json_type(r.policy, '$.credential_ids') = 'array'`,
+  ];
+}
+
+export function migrate(sql: SqlStorage): number {
+  sql.exec(`create table if not exists vault_meta (key text primary key, value text not null)`);
+  const current = Number(sql.exec(`select value from vault_meta where key = 'schema_version'`).toArray()[0]?.value ?? 0);
+  for (let version = current; version < MIGRATIONS.length; version++) {
+    for (const statement of MIGRATIONS[version]) {
+      if (statement.startsWith("create table if not exists vault_meta")) continue;
+      sql.exec(statement);
+    }
+    sql.exec(`insert into vault_meta (key, value) values ('schema_version', ?) on conflict (key) do update set value = excluded.value`, String(version + 1));
+  }
+  return MIGRATIONS.length;
+}
+
 export const MIGRATIONS: string[][] = [
   [
     `create table if not exists vault_meta (key text primary key, value text not null)`,
@@ -53,20 +102,37 @@ export const MIGRATIONS: string[][] = [
     `create index audit_events_by_workspace_at on audit_events(workspace_id, at)`,
     `create index audit_events_by_at on audit_events(at)`,
   ],
+  // v2: projects, relational role grants, skill feedback and workspace
+  // settings. Existing items move to a "Whagons" project; every workspace
+  // also gets its owner-only "Personal" project.
+  [
+    `create table skill_projects (
+      id text primary key, workspace_owner_id text not null, name text not null, name_key text not null,
+      personal integer not null default 0, created_at text not null, updated_at text not null)`,
+    `create unique index skill_projects_unique_name on skill_projects(workspace_owner_id, name_key)`,
+    `create unique index skill_projects_one_personal on skill_projects(workspace_owner_id) where personal = 1`,
+    `alter table skills add column project_id text not null default ''`,
+    `alter table skills add column word_count integer`,
+    `alter table skill_credentials add column project_id text not null default ''`,
+    `create index skills_by_project on skills(owner_id, project_id)`,
+    `create index skill_credentials_by_project on skill_credentials(owner_id, project_id)`,
+    `create table skill_access_role_grants (
+      role_id text not null, workspace_owner_id text not null, kind text not null, target_id text not null,
+      primary key (role_id, kind, target_id))`,
+    `create index skill_access_role_grants_by_target on skill_access_role_grants(workspace_owner_id, kind, target_id)`,
+    `create table skill_feedback (
+      id text primary key, workspace_owner_id text not null, skill_id text not null, kind text not null,
+      body text not null, status text not null default 'open', author text not null default '',
+      author_id text not null default '', api_key_id text not null default '', skill_revision text not null default '',
+      created_at text not null, resolved_at text, resolved_by text, note text not null default '')`,
+    `create index skill_feedback_by_skill on skill_feedback(workspace_owner_id, skill_id, status)`,
+    `create index skill_feedback_by_author on skill_feedback(workspace_owner_id, author_id, created_at)`,
+    `create table skill_workspace_settings (
+      workspace_owner_id text not null, key text not null, value text not null, updated_at text not null,
+      primary key (workspace_owner_id, key))`,
+    ...backfillStatements(),
+  ],
 ];
-
-export function migrate(sql: SqlStorage): number {
-  sql.exec(`create table if not exists vault_meta (key text primary key, value text not null)`);
-  const current = Number(sql.exec(`select value from vault_meta where key = 'schema_version'`).toArray()[0]?.value ?? 0);
-  for (let version = current; version < MIGRATIONS.length; version++) {
-    for (const statement of MIGRATIONS[version]) {
-      if (statement.startsWith("create table if not exists vault_meta")) continue;
-      sql.exec(statement);
-    }
-    sql.exec(`insert into vault_meta (key, value) values ('schema_version', ?) on conflict (key) do update set value = excluded.value`, String(version + 1));
-  }
-  return MIGRATIONS.length;
-}
 
 // Tables carried in import/export bundles, plus the derived columns the vault
 // adds on import.
@@ -74,3 +140,8 @@ export const DATA_TABLES = [
   "skill_users", "skill_sessions", "skills", "skill_api_keys", "skill_credentials",
   "skill_workspace_members", "skill_workspace_invitations", "skill_access_roles",
 ] as const;
+
+// Tables added after the Gonvex bundle format. Exports carry them under
+// bundle.vault so backups keep projects, grants, feedback and settings;
+// imports without them are backfilled (backfillStatements).
+export const VAULT_TABLES = ["skill_projects", "skill_access_role_grants", "skill_feedback", "skill_workspace_settings"] as const;

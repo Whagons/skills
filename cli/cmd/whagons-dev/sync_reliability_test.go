@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -9,7 +10,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"encoding/json"
 	"testing"
 	"time"
 )
@@ -17,9 +17,10 @@ import (
 // fakeVault speaks the vault HTTP API the CLI uses: POST /api/<function>
 // with the API key in the Authorization header.
 type fakeVault struct {
-	mu      sync.Mutex
-	skills  map[string]Skill
-	uploads int
+	mu         sync.Mutex
+	skills     map[string]Skill
+	uploads    int
+	lastUpload map[string]any
 }
 
 // mutate mirrors the vault's publish rule: "owner-key" publishes live,
@@ -31,6 +32,7 @@ func (v *fakeVault) mutate(path string, args map[string]any) (any, error) {
 		return nil, errors.New("unknown function " + path)
 	}
 	v.uploads++
+	v.lastUpload = args
 	name, _ := args["name"].(string)
 	owner := args["apiKey"] == "owner-key"
 	publish, _ := args["publish"].(bool)

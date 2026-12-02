@@ -7,8 +7,8 @@ import { DurableObject } from "cloudflare:workers";
 import { BUNDLE_FORMAT, TABLES, bundleStats, canonicalTable, transformExport } from "../../tools/migrate/lib.mjs";
 import { Ctx, LIMITS, type Env, type Meta } from "./context";
 import { decryptSecret, encryptSecret, storedFormat } from "./crypto";
-import { FUNCTIONS } from "./functions";
-import { DATA_TABLES, migrate } from "./schema";
+import { FUNCTIONS, countWords } from "./functions";
+import { DATA_TABLES, VAULT_TABLES, backfillStatements, migrate } from "./schema";
 import { DAY_MS, VaultError, addMs, nowISO, sha256Hex } from "./util";
 
 export type CallResult = { ok: true; result: unknown } | { ok: false; error: string; status: number };
@@ -23,6 +23,7 @@ export class Vault extends DurableObject<Env> {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
       migrate(ctx.storage.sql);
+      await this.backfillWordCounts(this.context({ ip: "", userAgent: "migrate", ray: "" }));
       if ((await ctx.storage.getAlarm()) === null) await ctx.storage.setAlarm(Date.now() + DAY_MS);
     });
   }
@@ -104,6 +105,20 @@ export class Vault extends DurableObject<Env> {
     await this.ctx.storage.setAlarm(Date.now() + DAY_MS);
   }
 
+  // word_count is derived from content once per write (like content_hash);
+  // rows written before migration v2, or imported, get it here.
+  private async backfillWordCounts(c: Ctx): Promise<void> {
+    for (const row of c.all("select id, content, content_r2_key from skills where word_count is null")) {
+      let words = 0;
+      try {
+        words = countWords(await c.skillContent(row));
+      } catch {
+        continue;
+      }
+      c.run("update skills set word_count = ? where id = ?", words, row.id);
+    }
+  }
+
   // ---------------------------------------------------------------------
   // Operator operations. None returns plaintext secrets.
 
@@ -126,9 +141,41 @@ export class Vault extends DurableObject<Env> {
   private async exportBundle(c: Ctx, includeAudit: boolean) {
     const tables = await this.exportTables(c);
     const bundle: Record<string, unknown> = { format: BUNDLE_FORMAT, exported_at: nowISO(), source: "cloudflare", tables };
+    bundle.vault = this.exportVaultTables(c);
     if (includeAudit) bundle.audit = c.all("select * from audit_events order by id");
     c.audit({ action: "admin.export", detail: includeAudit ? "with audit" : "" });
     return bundle;
+  }
+
+  // Tables and columns newer than the Gonvex bundle format.
+  private exportVaultTables(c: Ctx) {
+    const tables: Record<string, Array<Record<string, unknown>>> = {};
+    for (const table of VAULT_TABLES) tables[table] = c.all(`select * from ${table}`);
+    tables.item_projects = [
+      ...c.all("select 'skill' as kind, id, project_id from skills"),
+      ...c.all("select 'credential' as kind, id, project_id from skill_credentials"),
+    ];
+    return tables;
+  }
+
+  private importVaultTables(c: Ctx, raw: unknown) {
+    const input = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+    for (const table of VAULT_TABLES) {
+      const rows = input[table];
+      if (!Array.isArray(rows)) continue;
+      for (const row of rows as Array<Record<string, unknown>>) {
+        const columns = Object.keys(row).filter((column) => /^[a-z_]+$/.test(column));
+        if (!columns.length) continue;
+        c.run(`insert or replace into ${table} (${columns.join(", ")}) values (${columns.map(() => "?").join(", ")})`,
+          ...columns.map((column) => (row[column] ?? null) as SqlStorageValue));
+      }
+    }
+    if (Array.isArray(input.item_projects)) {
+      for (const row of input.item_projects as Array<Record<string, unknown>>) {
+        const table = row.kind === "skill" ? "skills" : row.kind === "credential" ? "skill_credentials" : "";
+        if (table) c.run(`update ${table} set project_id = ? where id = ?`, String(row.project_id ?? ""), String(row.id ?? ""));
+      }
+    }
   }
 
   private async stats(c: Ctx) {
@@ -148,7 +195,7 @@ export class Vault extends DurableObject<Env> {
   }
 
   private async importBundle(c: Ctx, body: unknown, replace: boolean) {
-    const input = body as { format?: string; source?: string; tables?: unknown; audit?: unknown[] };
+    const input = body as { format?: string; source?: string; tables?: unknown; audit?: unknown[]; vault?: unknown };
     if (!input || input.format !== BUNDLE_FORMAT) throw new VaultError(`bundle format must be ${BUNDLE_FORMAT}`);
     const { bundle, report } = transformExport(input, { allowPlaintext: true, source: input.source ?? "import" });
     if (report.problems.length) throw new VaultError(`bundle has problems: ${report.problems.join("; ")}`);
@@ -168,7 +215,7 @@ export class Vault extends DurableObject<Env> {
       }
     }
     c.tx(() => {
-      if (replace) for (const table of DATA_TABLES) c.run(`delete from ${table}`);
+      if (replace) for (const table of [...DATA_TABLES, ...VAULT_TABLES]) c.run(`delete from ${table}`);
       for (const table of DATA_TABLES) {
         const spec = TABLES[table] as { columns: Record<string, string> };
         const columns = Object.keys(spec.columns);
@@ -198,10 +245,13 @@ export class Vault extends DurableObject<Env> {
           );
         }
       }
+      this.importVaultTables(c, input.vault);
+      for (const statement of backfillStatements()) c.run(statement);
       c.run("insert into vault_meta (key, value) values ('imported_at', ?) on conflict (key) do update set value = excluded.value", nowISO());
       c.run("insert into vault_meta (key, value) values ('imported_from', ?) on conflict (key) do update set value = excluded.value", String(bundle.source ?? ""));
     });
     this.contentCache.clear();
+    await this.backfillWordCounts(c);
     c.audit({ action: "admin.import", detail: JSON.stringify(report.counts).slice(0, 300) });
     // Legacy plaintext/encv1 rows (and rows under a previous key) are
     // re-encrypted immediately so they never sit unprotected in storage,
