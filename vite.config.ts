@@ -3,12 +3,13 @@ import react from "@vitejs/plugin-react";
 
 // The data layer is chosen at build time. The default (Docker/Coolify) build
 // keeps the Gonvex client; `vite build --mode cloudflare` builds the UI for
-// the Worker (worker/, docs/cloudflare/DESIGN.md).
+// the Worker (worker/, docs/cloudflare/DESIGN.md). `vite --mode mock` uses a
+// dev-only in-memory backend with synthetic data (src/backend/mock.tsx).
 export default defineConfig(({ mode }) => ({
   plugins: [react()],
   resolve: {
     alias: {
-      "@backend": mode === "cloudflare" ? "/src/backend/cloudflare.tsx" : "/src/backend/gonvex.tsx",
+      "@backend": mode === "mock" ? "/src/backend/mock.tsx" : mode === "cloudflare" ? "/src/backend/cloudflare.tsx" : "/src/backend/gonvex.tsx",
     },
   },
   build: {
