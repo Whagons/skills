@@ -9,7 +9,8 @@
     "skipLibCheck": true,
     "isolatedModules": true,
     "allowJs": false,
+    "allowImportingTsExtensions": true,
     "types": ["./worker-configuration.d.ts", "@cloudflare/vitest-plugin/types"]
   },
-  "include": ["src", "test"]
+  "include": ["src", "test", "../shared"]
 }

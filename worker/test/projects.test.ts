@@ -1,9 +1,8 @@
 // Projects, the owner-only Personal project, project grants, feedback and
 // the server-side publish gate.
 import { describe, expect, it } from "vitest";
+import type { CredentialSyncRow, Project, SkillSyncRow } from "../../shared/vault-api.ts";
 import { call, fails, membershipID, ok, team } from "./helpers";
-
-type Project = { id: string; name: string; personal: boolean; skill_count: number; credential_count: number };
 
 async function fixture() {
   const t = await team();
@@ -34,6 +33,23 @@ describe("projects", () => {
     expect(credential.project_id).toBe(f.shared.id);
     const counts = await ok<Project[]>("projects.list", { sessionToken: f.owner });
     expect(counts.find((p) => p.id === f.shared.id)).toMatchObject({ skill_count: 1, credential_count: 1 });
+  });
+
+  it("the UI's row sources (owner syncs, member snapshot) carry project_id, word_count and open_feedback", async () => {
+    const f = await fixture();
+    await f.assign({ scopes: ["skills:read", "credentials:read"], project_ids: [f.shared.id] });
+    const skill = await ok("skills.save", { sessionToken: f.owner, name: "rows", content: "---\nname: rows\ndescription: d\n---\none two three" });
+    await ok("credentials.save", { sessionToken: f.owner, name: "row-cred", value: "v" });
+    await ok("feedback.report", { sessionToken: f.member, skill: "rows", body: "step two is wrong" });
+    const expected = { id: skill.id, project_id: f.shared.id, word_count: 3, open_feedback: 1 };
+    const workspace = (await ok("auth.me", { sessionToken: f.owner })).workspace_id;
+    const synced = await ok<SkillSyncRow[]>("skills.sync", { sessionToken: f.owner, ownerId: workspace });
+    expect(synced.find((row) => row.id === skill.id)).toMatchObject(expected);
+    const credentials = await ok<CredentialSyncRow[]>("credentials.sync", { sessionToken: f.owner, ownerId: workspace });
+    expect(credentials.find((row) => row.name === "row-cred")).toMatchObject({ project_id: f.shared.id });
+    const snapshot = await ok<{ vault: { skills: SkillSyncRow[]; credentials: CredentialSyncRow[] } }>("access.snapshot", { sessionToken: f.member });
+    expect(snapshot.vault.skills.find((row) => row.id === skill.id)).toMatchObject(expected);
+    expect(snapshot.vault.credentials.find((row) => row.name === "row-cred")).toMatchObject({ project_id: f.shared.id });
   });
 
   it("owner creates, renames and deletes empty projects; Personal is fixed", async () => {

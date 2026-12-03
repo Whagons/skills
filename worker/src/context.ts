@@ -1,5 +1,6 @@
 import type { KeyConfig } from "./crypto";
 import { VaultError, deny, hashToken, nowISO, splitCSV, unauthorized } from "./util";
+import type { AccessRole } from "../../shared/vault-api.ts";
 
 export interface Env {
   VAULT: DurableObjectNamespace<import("./vault").Vault>;
@@ -240,17 +241,8 @@ export function randomProjectID(): string {
 // Roles (gonvex/access.go). Scopes and all_* flags live in the role's JSON
 // policy; per-item and per-project grants live in skill_access_role_grants.
 
-export type AccessRole = {
-  id: string;
-  name: string;
-  description: string;
-  scopes: string[];
-  all_skills: boolean;
-  skill_ids: string[];
-  all_credentials: boolean;
-  credential_ids: string[];
-  project_ids: string[];
-};
+// Defined in shared/vault-api.ts so the UI's role editor uses the same shape.
+export type { AccessRole };
 
 export type GrantKind = "project" | "skill" | "credential";
 

@@ -12,6 +12,12 @@ import {
   DAY_MS, VaultError, addMs, byteLength, deny, hasControl, hasSpace, hashToken, nowISO, randomID, randomToken,
   sha256Hex, splitCSV, unauthorized,
 } from "./util";
+import {
+  FEEDBACK_KINDS, FEEDBACK_STATUSES, GATE, countWords, findBannedTerm, frontmatterDescription, gatedText,
+  type CredentialMeta, type CredentialSyncRow, type Feedback, type Project, type SavedSkill, type SkillMeta, type SkillSyncRow,
+} from "../../shared/vault-api.ts";
+
+export { GATE, countWords, findBannedTerm };
 
 type Args = Record<string, unknown>;
 type Handler = (c: Ctx, args: Args, prepared?: unknown) => Promise<unknown>;
@@ -29,11 +35,8 @@ const deleted = (value: boolean) => ({ deleted: value });
 // ---------------------------------------------------------------------------
 // Row shapes
 
-type SkillMeta = {
-  id: string; name: string; summary: string; created_at: string; updated_at: string; approved: boolean;
-  project_id: string; word_count: number; open_feedback: number;
-};
-type CredentialMeta = { id: string; name: string; summary: string; created_at: string; updated_at: string; project_id: string };
+// SkillMeta, CredentialMeta, Project, Feedback and SavedSkill are defined in
+// shared/vault-api.ts, which the UI imports too.
 
 function skillMeta(row: Row): SkillMeta {
   return {
@@ -128,25 +131,6 @@ async function getSkill(c: Ctx, workspace: string, rawID: unknown, rawName: unkn
 // Publish gate (server side, for every caller). Size limits apply to every
 // project; banned personal terms to every project except Personal.
 
-export const GATE = { warnWords: 1000, maxWords: 2000, maxDescriptionChars: 300, maxBannedTerms: 200, maxBannedTermChars: 100 };
-
-function splitFrontmatter(content: string): { frontmatter: string; body: string } {
-  const match = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(content);
-  return match ? { frontmatter: match[1], body: content.slice(match[0].length) } : { frontmatter: "", body: content };
-}
-
-export function countWords(content: string): number {
-  return splitFrontmatter(content).body.split(/\s+/u).filter(Boolean).length;
-}
-
-function frontmatterDescription(content: string): string {
-  for (const line of splitFrontmatter(content).frontmatter.split(/\r?\n/)) {
-    const match = /^description\s*:\s*(.*)$/.exec(line);
-    if (match) return match[1].trim().replace(/^["']|["']$/g, "");
-  }
-  return "";
-}
-
 function bannedTerms(c: Ctx, workspace: string): string[] {
   const row = c.one<{ value: string }>("select value from skill_workspace_settings where workspace_owner_id = ? and key = 'banned_terms'", workspace);
   if (!row) return [];
@@ -156,19 +140,6 @@ function bannedTerms(c: Ctx, workspace: string): string[] {
   } catch {
     return [];
   }
-}
-
-const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-// Case-insensitive whole-word match: the term may not touch a letter, digit
-// or underscore on either side.
-export function findBannedTerm(terms: string[], text: string): string {
-  for (const term of terms) {
-    const trimmed = term.trim();
-    if (!trimmed) continue;
-    if (new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegExp(trimmed)}(?![\\p{L}\\p{N}_])`, "iu").test(text)) return trimmed;
-  }
-  return "";
 }
 
 function checkBannedTerms(c: Ctx, workspace: string, text: string) {
@@ -194,7 +165,7 @@ function publishGate(c: Ctx, workspace: string, skill: { name: string; summary: 
     throw new VaultError(`skill body is ${words} words; the limit is ${GATE.maxWords}. Split it or move reference material out`);
   }
   if (words > GATE.warnWords) warnings.push(`skill body is ${words} words; keep skills under ${GATE.warnWords} words`);
-  if (skill.projectID !== personalID) checkBannedTerms(c, workspace, `${skill.name}\n${skill.summary}\n${skill.content}`);
+  if (skill.projectID !== personalID) checkBannedTerms(c, workspace, gatedText(skill));
   return warnings;
 }
 
@@ -225,7 +196,7 @@ type SaveSkillInput = {
   project: string; resolves: string[]; caller: Caller;
 };
 
-async function saveSkill(c: Ctx, workspace: string, input: SaveSkillInput) {
+async function saveSkill(c: Ctx, workspace: string, input: SaveSkillInput): Promise<SavedSkill> {
   const name = input.name.trim();
   const content = input.content.trim();
   const summary = input.summary;
@@ -676,22 +647,27 @@ function accessState(c: Ctx, identity: Identity) {
 // The member snapshot: only items the caller's role reaches, never Personal.
 async function accessVault(c: Ctx, args: Args) {
   const { workspace, access } = await callerRole(c, args.sessionToken, false);
-  const skills: Row[] = [];
+  const skills: SkillSyncRow[] = [];
   for (const row of c.all(`select *, ${OPEN_FEEDBACK} from skills where owner_id = ?`, workspace)) {
     if (!allows(access, SCOPES.skillsRead, { id: s(row.id), project_id: s(row.project_id) })) continue;
     skills.push(skillSyncRow({ ...row, content: await c.skillContent(row) }));
   }
   const credentials = c.all("select id, owner_id, name, summary, created_at, updated_at, project_id from skill_credentials where owner_id = ?", workspace)
-    .filter((row) => allows(access, SCOPES.credentialsRead, { id: s(row.id), project_id: s(row.project_id) }));
+    .filter((row) => allows(access, SCOPES.credentialsRead, { id: s(row.id), project_id: s(row.project_id) }))
+    .map(credentialSyncRow);
   return { skills, credentials, keys: await visibleAPIKeys(c, args.sessionToken) };
 }
 
-function skillSyncRow(row: Row): Row {
+function skillSyncRow(row: Row): SkillSyncRow {
   return {
-    id: row.id, owner_id: row.owner_id, name: row.name, summary: row.summary, content: row.content,
-    created_at: row.created_at, updated_at: row.updated_at, approved_at: row.approved_at ?? null, approved_by: row.approved_by,
-    project_id: row.project_id ?? "", word_count: Number(row.word_count ?? 0), open_feedback: Number(row.open_feedback ?? 0),
+    id: s(row.id), owner_id: s(row.owner_id), name: s(row.name), summary: s(row.summary), content: s(row.content),
+    created_at: s(row.created_at), updated_at: s(row.updated_at), approved_at: row.approved_at == null ? null : s(row.approved_at), approved_by: s(row.approved_by),
+    project_id: s(row.project_id), word_count: Number(row.word_count ?? 0), open_feedback: Number(row.open_feedback ?? 0),
   };
+}
+
+function credentialSyncRow(row: Row): CredentialSyncRow {
+  return { ...credentialMeta(row), owner_id: s(row.owner_id) };
 }
 
 // ---------------------------------------------------------------------------
@@ -708,8 +684,6 @@ async function verifyWorkspaceSync(c: Ctx, args: Args): Promise<Identity> {
 
 // ---------------------------------------------------------------------------
 // Projects, moves and feedback
-
-type Project = { id: string; name: string; personal: boolean; skill_count: number; credential_count: number };
 
 // Counts are computed from the item tables on every call and only include
 // items the caller may read.
@@ -758,7 +732,7 @@ async function moveItem(c: Ctx, args: Args, kind: "skill" | "credential") {
   if (!item) throw new VaultError(`${kind} not found`, 404);
   const target = findProject(c, workspace, args.project_id ?? args.project);
   if (kind === "skill" && !target.personal) {
-    checkBannedTerms(c, workspace, `${s(item.name)}\n${s(item.summary)}\n${await c.skillContent(item)}`);
+    checkBannedTerms(c, workspace, gatedText({ name: s(item.name), summary: s(item.summary), content: await c.skillContent(item) }));
   }
   c.tx(() => {
     c.run(`update ${table} set project_id = ? where owner_id = ? and id = ?`, target.id, workspace, s(item.id));
@@ -775,15 +749,10 @@ async function moveItem(c: Ctx, args: Args, kind: "skill" | "credential") {
   return credentialMeta(c.one("select id, name, summary, created_at, updated_at, project_id from skill_credentials where owner_id = ? and id = ?", workspace, s(item.id))!);
 }
 
-const FEEDBACK_KINDS = ["wrong", "outdated", "unclear", "other"];
-const FEEDBACK_STATUSES = ["open", "fixed", "dismissed"];
 // Newlines and tabs are fine in a report; other control characters are not.
 const FEEDBACK_CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
 
-type FeedbackRecord = {
-  id: string; skill_id: string; skill_name: string; kind: string; body: string; status: string; author: string;
-  skill_revision: string; created_at: string; resolved_at: string | null; resolved_by: string | null; note: string; project_id: string;
-};
+type FeedbackRecord = Feedback & { project_id: string };
 
 function feedbackRows(c: Ctx, workspace: string, where: string, bindings: unknown[]): FeedbackRecord[] {
   return c.all<FeedbackRecord>(
@@ -1218,7 +1187,7 @@ export const FUNCTIONS: Record<string, FunctionDef> = {
 
   "skills.sync": { kind: "sync", handler: async (c, args) => {
     const identity = await verifyWorkspaceSync(c, args);
-    const rows: Row[] = [];
+    const rows: SkillSyncRow[] = [];
     for (const row of c.all(`select *, ${OPEN_FEEDBACK} from skills where owner_id = ? order by updated_at desc`, identity.workspaceID)) {
       rows.push(skillSyncRow({ ...row, content: await c.skillContent(row) }));
     }
@@ -1235,7 +1204,8 @@ export const FUNCTIONS: Record<string, FunctionDef> = {
 
   "credentials.sync": { kind: "sync", handler: async (c, args) => {
     const identity = await verifyWorkspaceSync(c, args);
-    return c.all("select id, owner_id, name, summary, created_at, updated_at, project_id from skill_credentials where owner_id = ? order by updated_at desc", identity.workspaceID);
+    return c.all("select id, owner_id, name, summary, created_at, updated_at, project_id from skill_credentials where owner_id = ? order by updated_at desc", identity.workspaceID)
+      .map(credentialSyncRow);
   } },
 
   "team.membersSync": { kind: "sync", handler: async (c, args) => {
@@ -1450,7 +1420,7 @@ export const FUNCTIONS: Record<string, FunctionDef> = {
     const caller = await callerAny(c, args);
     const skill = findSkillFor(c, caller, SCOPES.skillsRead, args.skill ?? args.skill_id ?? args.name);
     const kind = s(args.kind).trim().toLowerCase() || "wrong";
-    if (!FEEDBACK_KINDS.includes(kind)) throw new VaultError(`feedback kind must be one of ${FEEDBACK_KINDS.join(", ")}`);
+    if (!(FEEDBACK_KINDS as readonly string[]).includes(kind)) throw new VaultError(`feedback kind must be one of ${FEEDBACK_KINDS.join(", ")}`);
     const body = s(args.body).trim();
     if (!body) throw new VaultError("describe what is wrong and the evidence");
     if ([...body].length > LIMITS.maxFeedbackBody) throw new VaultError(`feedback is limited to ${LIMITS.maxFeedbackBody} characters`);
@@ -1477,7 +1447,7 @@ export const FUNCTIONS: Record<string, FunctionDef> = {
   "feedback.list": { kind: "query", handler: async (c, args) => {
     const caller = await callerAny(c, args);
     const status = s(args.status).trim().toLowerCase() || "open";
-    if (status !== "all" && !FEEDBACK_STATUSES.includes(status)) throw new VaultError(`status must be one of ${[...FEEDBACK_STATUSES, "all"].join(", ")}`);
+    if (status !== "all" && !(FEEDBACK_STATUSES as readonly string[]).includes(status)) throw new VaultError(`status must be one of ${[...FEEDBACK_STATUSES, "all"].join(", ")}`);
     const selector = s(args.skill ?? args.skill_id).trim();
     const where: string[] = [];
     const bindings: unknown[] = [];
