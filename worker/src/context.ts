@@ -1,5 +1,6 @@
 import type { KeyConfig } from "./crypto";
 import { VaultError, deny, hashToken, nowISO, splitCSV, unauthorized } from "./util";
+import type { AccessRole } from "../../shared/vault-api.ts";
 
 export interface Env {
   VAULT: DurableObjectNamespace<import("./vault").Vault>;
@@ -44,6 +45,10 @@ export const LIMITS = {
   maxWorkspaceCredentials: 100,
   maxWorkspaceMembers: 50,
   maxRoles: 50,
+  maxProjects: 50,
+  maxFeedbackBody: 4000,
+  maxFeedbackNote: 1000,
+  feedbackPerHour: 30,
   inlineContentBytes: 1 << 20,
 };
 
@@ -194,18 +199,52 @@ export async function verifyAPIKey(c: Ctx, rawKey: unknown, requiredScope: strin
 }
 
 // ---------------------------------------------------------------------------
-// Roles (gonvex/access.go).
+// Projects. Every skill and credential belongs to one project. Each workspace
+// has an owner-only "Personal" project and at least one shared project.
 
-export type AccessRole = {
-  id: string;
-  name: string;
-  description: string;
-  scopes: string[];
-  all_skills: boolean;
-  skill_ids: string[];
-  all_credentials: boolean;
-  credential_ids: string[];
-};
+export type Projects = { defaultID: string; personalID: string };
+
+// Creates the workspace's default and personal projects when missing. Cheap
+// when they exist (two indexed lookups); workspaces created after migration
+// v2 get theirs on first use.
+export function ensureProjects(c: Ctx, workspace: string): Projects {
+  const read = () => c.one<{ default_id: string | null; personal_id: string | null }>(
+    `select (select id from skill_projects where workspace_owner_id = ? and personal = 0 order by created_at, id limit 1) as default_id,
+            (select id from skill_projects where workspace_owner_id = ? and personal = 1) as personal_id`,
+    workspace, workspace,
+  );
+  let row = read();
+  if (!row?.default_id || !row?.personal_id) {
+    const now = nowISO();
+    const create = (name: string, personal: number) => {
+      let label = name;
+      for (let n = 2; c.one("select 1 as ok from skill_projects where workspace_owner_id = ? and name_key = ?", workspace, label.toLowerCase()); n++) label = `${name} ${n}`;
+      c.run(
+        "insert into skill_projects (id, workspace_owner_id, name, name_key, personal, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?)",
+        randomProjectID(), workspace, label, label.toLowerCase(), personal, now, now,
+      );
+    };
+    if (!row?.default_id) create("Whagons", 0);
+    if (!row?.personal_id) create("Personal", 1);
+    row = read();
+  }
+  return { defaultID: String(row?.default_id ?? ""), personalID: String(row?.personal_id ?? "") };
+}
+
+export function randomProjectID(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return "proj_" + [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+// ---------------------------------------------------------------------------
+// Roles (gonvex/access.go). Scopes and all_* flags live in the role's JSON
+// policy; per-item and per-project grants live in skill_access_role_grants.
+
+// Defined in shared/vault-api.ts so the UI's role editor uses the same shape.
+export type { AccessRole };
+
+export type GrantKind = "project" | "skill" | "credential";
 
 export function fullAccess(): AccessRole {
   return {
@@ -217,9 +256,11 @@ export function fullAccess(): AccessRole {
     skill_ids: [],
     all_credentials: true,
     credential_ids: [],
+    project_ids: [],
   };
 }
 
+// Scope-only check (API keys, non-item scopes). Item access uses allows().
 export function roleAllows(role: AccessRole, scope: string, id: string): boolean {
   if (!(role.scopes ?? []).includes(scope)) return false;
   if (scope.startsWith("skills:")) return role.all_skills || (id !== "" && (role.skill_ids ?? []).includes(id));
@@ -227,25 +268,58 @@ export function roleAllows(role: AccessRole, scope: string, id: string): boolean
   return true;
 }
 
-export function parseRole(raw: string): AccessRole {
+// What a caller may touch: its role plus the two facts the role alone cannot
+// express. Personal items are visible to the workspace owner only; all_*
+// and grants never reach them.
+export type Access = { role: AccessRole; owner: boolean; personal: string };
+export type Item = { id: string; project_id: string };
+
+export function allows(access: Access, scope: string, item: Item): boolean {
+  const { role } = access;
+  if (!(role.scopes ?? []).includes(scope)) return false;
+  if (item.project_id && item.project_id === access.personal) return access.owner;
+  if (access.owner) return true;
+  if (item.project_id && (role.project_ids ?? []).includes(item.project_id)) return true;
+  return roleAllows(role, scope, item.id);
+}
+
+// May the caller create a new item in this project?
+export function allowsCreate(access: Access, scope: string, projectID: string): boolean {
+  const { role } = access;
+  if (!(role.scopes ?? []).includes(scope)) return false;
+  if (projectID === access.personal) return access.owner;
+  if (access.owner) return true;
+  if ((role.project_ids ?? []).includes(projectID)) return true;
+  return scope.startsWith("skills:") ? role.all_skills : role.all_credentials;
+}
+
+export function parseRole(raw: string, grants: Array<{ kind: string; target_id: string }> = []): AccessRole {
   const value = JSON.parse(raw) as Partial<AccessRole>;
+  const ids = (kind: GrantKind) => grants.filter((grant) => grant.kind === kind).map((grant) => String(grant.target_id)).sort();
   return {
     id: String(value.id ?? ""),
     name: String(value.name ?? ""),
     description: String(value.description ?? ""),
     scopes: Array.isArray(value.scopes) ? value.scopes.map(String) : [],
     all_skills: !!value.all_skills,
-    skill_ids: Array.isArray(value.skill_ids) ? value.skill_ids.map(String) : [],
+    skill_ids: ids("skill"),
     all_credentials: !!value.all_credentials,
-    credential_ids: Array.isArray(value.credential_ids) ? value.credential_ids.map(String) : [],
+    credential_ids: ids("credential"),
+    project_ids: ids("project"),
   };
+}
+
+export function roleGrants(c: Ctx, workspace: string, roleID: string) {
+  return c.all<{ kind: string; target_id: string }>(
+    "select kind, target_id from skill_access_role_grants where workspace_owner_id = ? and role_id = ?", workspace, roleID,
+  );
 }
 
 export function readRole(c: Ctx, workspace: string, id: string): AccessRole {
   if (!id || id === "full") return fullAccess();
   const row = c.one<{ policy: string }>("select policy from skill_access_roles where workspace_owner_id = ? and id = ?", workspace, id);
   if (!row) throw new VaultError("role is unavailable");
-  return parseRole(row.policy);
+  return parseRole(row.policy, roleGrants(c, workspace, id));
 }
 
 export function identityRole(c: Ctx, identity: Identity): AccessRole {
@@ -260,12 +334,17 @@ export function identityRole(c: Ctx, identity: Identity): AccessRole {
   return readRole(c, identity.workspaceID, String(row.role_id ?? ""));
 }
 
-export type Caller = { workspace: string; role: AccessRole; identity: Identity; key?: KeyIdentity };
+export type Caller = { workspace: string; role: AccessRole; identity: Identity; key?: KeyIdentity; access: Access; projects: Projects };
+
+function withAccess(c: Ctx, base: Omit<Caller, "access" | "projects">): Caller {
+  const projects = ensureProjects(c, base.workspace);
+  return { ...base, projects, access: { role: base.role, owner: isOwner(base.identity), personal: projects.personalID } };
+}
 
 export async function callerRole(c: Ctx, token: unknown, agent: boolean): Promise<Caller> {
   if (!agent) {
     const identity = await verifySessionIdentity(c, token);
-    return { workspace: identity.workspaceID, role: identityRole(c, identity), identity };
+    return withAccess(c, { workspace: identity.workspaceID, role: identityRole(c, identity), identity });
   }
   const key = await verifyAPIKey(c, token, "");
   const creator = key.createdBy || key.workspace;
@@ -273,30 +352,66 @@ export async function callerRole(c: Ctx, token: unknown, agent: boolean): Promis
   const role = identityRole(c, identity);
   const keyScopes = splitCSV(key.scopes);
   role.scopes = role.scopes.filter((scope) => keyScopes.includes(scope));
-  return { workspace: key.workspace, role, identity, key };
+  return withAccess(c, { workspace: key.workspace, role, identity, key });
+}
+
+// Functions callable with either a session token or an API key (projects.list,
+// feedback.*). The Worker passes every non-agent.* bearer as sessionToken.
+export async function callerAny(c: Ctx, args: Record<string, unknown>): Promise<Caller> {
+  const token = args.sessionToken ?? args.apiKey;
+  try {
+    return await callerRole(c, token, false);
+  } catch (error) {
+    if (error instanceof VaultError && error.status === 401 && error.message === "invalid session") return callerRole(c, token, true);
+    throw error;
+  }
+}
+
+export async function scopedID(workspace: string, rawID: string): Promise<string> {
+  const id = rawID.trim();
+  if (!id) return id;
+  const prefix = (await hashToken(workspace)).slice(0, 12) + "_";
+  return id.startsWith(prefix) ? id : prefix + id;
 }
 
 // Resolve every supplied selector so an allowed ID cannot mask a forbidden
-// name. Creating new items requires all-resource access.
-export async function requireAccess(c: Ctx, token: unknown, agent: boolean, scope: string, rawID: unknown, rawName: unknown): Promise<Caller> {
+// name. Creating a new item needs all-resource access or a grant on the
+// target project (default: the workspace's default project).
+export async function requireAccess(
+  c: Ctx, token: unknown, agent: boolean, scope: string, rawID: unknown, rawName: unknown, targetProject = "",
+): Promise<Caller> {
   const caller = await callerRole(c, token, agent);
-  const { workspace, role } = caller;
+  const { workspace, role, access } = caller;
   if (!role.scopes.includes(scope)) throw deny("your role does not allow this action");
   const table = scope.startsWith("skills:") ? "skills" : scope.startsWith("credentials:") ? "skill_credentials" : "";
   if (!table) return caller;
   const id = String(rawID ?? "").trim();
   const name = String(rawName ?? "").trim();
-  if (id && !roleAllows(role, scope, id)) throw deny("your role does not allow access to this item");
-  if (name) {
-    const rows = c.all<{ id: string }>(`select id from ${table} where owner_id = ? and name_key = ?`, workspace, name.toLowerCase());
-    for (const row of rows) {
-      if (!roleAllows(role, scope, row.id)) throw deny("your role does not allow access to this item");
-    }
-    if (rows.length || roleAllows(role, scope, id)) return caller;
-    throw deny("your role does not allow creating items");
+  const scoped = id ? await scopedID(workspace, id) : "";
+  const rows = c.all<Item>(
+    `select id, project_id from ${table} where owner_id = ? and ((? <> '' and (id = ? or id = ?)) or (? <> '' and name_key = ?))`,
+    workspace, id, id, scoped, name, name.toLowerCase(),
+  );
+  for (const row of rows) {
+    if (!allows(access, scope, row)) throw deny("your role does not allow access to this item");
   }
-  if (!roleAllows(role, scope, id)) throw deny("your role does not allow access to this item");
-  return caller;
+  if (rows.length) return caller;
+  if (!id && !name) {
+    if (role.all_skills && scope.startsWith("skills:")) return caller;
+    if (role.all_credentials && scope.startsWith("credentials:")) return caller;
+    throw deny("your role does not allow access to this item");
+  }
+  let target = caller.projects.defaultID;
+  const wanted = targetProject.trim();
+  if (wanted) {
+    const project = c.one<{ id: string }>(
+      "select id from skill_projects where workspace_owner_id = ? and (id = ? or name_key = ?)", workspace, wanted, wanted.toLowerCase(),
+    );
+    if (!project) throw new VaultError("project not found", 404);
+    target = project.id;
+  }
+  if (allowsCreate(access, scope, target)) return caller;
+  throw deny(name ? "your role does not allow creating items" : "your role does not allow access to this item");
 }
 
 export function normalizeScopes(requested: unknown): string[] {

@@ -21,7 +21,9 @@ Content-Type: application/json
   * `agent.*` functions take an **API key** (`skv_…`), created in the UI or
     by `whagons-dev auth login`.
   * Every other function takes a browser **session token** (`skv_sess_…`)
-    from `auth.login`.
+    from `auth.login`, except the dual-auth functions (`projects.list`,
+    `skills.move`, `credentials.move`, `feedback.*`), which also accept an
+    API key in the same header.
   * A body containing `apiKey` or `sessionToken` is rejected with 400.
 * **Method:** only `POST`. Credentials never go in URLs.
 
@@ -45,7 +47,7 @@ Failure:
 | 404 | Unknown function, skill, credential or invitation. |
 | 409 | Conflict (admin import into a non-empty vault). |
 | 413 | Body larger than 3 MiB. |
-| 429 | Rate limited; see `Retry-After`. 600 calls per minute per IP; 10 `auth.login` per minute per IP. |
+| 429 | Rate limited; see `Retry-After`. 600 calls per minute per IP; 10 `auth.login` per minute per IP; 30 `feedback.report` per hour per person. |
 | 500 | Internal error. The message is generic, and nothing secret is ever echoed. |
 
 Error messages match the previous Gonvex backend word for word, for example
@@ -74,13 +76,13 @@ are checked on every call.
 
 | Function | Scope | Arguments | Result |
 | --- | --- | --- | --- |
-| `agent.skills.list` | `skills:read` | — | `[{id, name, summary, created_at, updated_at, approved}]` (published only, no content) |
-| `agent.skills.get` | `skills:read` | `id` or `name` | `{id, name, summary, content, created_at, updated_at, approved}` (published only) |
-| `agent.skills.upload` | `skills:write` | `name`, `content`, optional `id`, `summary`, `publish` | skill. `publish: true` from an owner-created key goes live; anything else is a pending proposal. Members cannot change a published skill. |
+| `agent.skills.list` | `skills:read` | — | `[{id, name, summary, created_at, updated_at, approved, project_id, word_count, open_feedback}]` (published only, no content) |
+| `agent.skills.get` | `skills:read` | `id` or `name` | the list record plus `content` (published only) |
+| `agent.skills.upload` | `skills:write` | `name`, `content`, optional `id`, `summary`, `publish`, `project` (name or id; also `project_id`), `resolves` (feedback ids) | skill plus `warnings: string[]`. `publish: true` from an owner-created key goes live; anything else is a pending proposal. Members cannot change a published skill. Passes the publish gate (below). `resolves` marks those reports on this skill fixed in the same write (published writes only; a proposal returns a warning instead). |
 | `agent.skills.delete` | `skills:write` | `id` | `{deleted}`. Owner-created keys only. |
-| `agent.credentials.list` | `credentials:read` | — | `[{id, name, summary, created_at, updated_at}]` (never values) |
+| `agent.credentials.list` | `credentials:read` | — | `[{id, name, summary, created_at, updated_at, project_id}]` (never values) |
 | `agent.credentials.get` | `credentials:read` | `id` or `name` | `{id, name, summary, value, created_at, updated_at}`. Every call is audited, including denials. |
-| `agent.credentials.save` | `credentials:write` | `name`, `value`, optional `id`, `summary` | metadata. Creating a new credential requires access to all credentials. Names are unique per workspace, case-insensitive. |
+| `agent.credentials.save` | `credentials:write` | `name`, `value`, optional `id`, `summary`, `project` | metadata. Creating a new credential requires access to all credentials or a grant on the target project. Names are unique per workspace, case-insensitive. |
 | `agent.credentials.delete` | `credentials:write` | `id` | `{deleted}` |
 | `agent.apiKeys.list` | `keys:read` | — | `[{id, name, prefix, created_at, expires_at, revoked_at?, scopes, created_by?}]` |
 | `agent.apiKeys.verify` | any | — | `{deleted: true}` if the key is valid |
@@ -89,6 +91,62 @@ are checked on every call.
 
 There is deliberately no `agent.apiKeys.create`: a leaked key cannot mint
 keys that outlive its own revocation.
+
+### Projects
+
+Every skill and credential belongs to one project. Each workspace has a
+default shared project ("Whagons" after migration v2) and one owner-only
+**Personal** project. Personal items are returned to the workspace owner
+(session or owner-created key) only: never in member lists, snapshots or
+syncs, never reached by `all_skills`/`all_credentials`, never grantable.
+
+`Project = {id, name, personal, skill_count, credential_count}`; counts are
+computed per call and include only items the caller can read.
+
+| Function | Auth | Arguments | Result |
+| --- | --- | --- | --- |
+| `projects.list` | session or key | — | `Project[]`. The owner sees all; members see projects their role reaches. |
+| `projects.save` | owner session | `project: {id?, name}` | `Project`. Names are unique per workspace; a second Personal project cannot be created. |
+| `projects.delete` | owner session | `id` | `{deleted}`. Only empty projects; never Personal; never the last shared project. |
+| `skills.move` / `credentials.move` | owner (session or owner-created key with the write scope) | `id` (id or name), `project_id` or `project` (name) | the moved record. Moving a skill out of Personal applies the banned-terms check; moving an item into Personal drops its grants. |
+
+Roles (`access.saveRole`, `access.state`) carry `project_ids: string[]`
+next to `skill_ids` and `credential_ids`. A role's scopes apply to every item
+in those projects, including items added later. Grants are stored in
+`skill_access_role_grants (role_id, kind project|skill|credential,
+target_id)`; the JSON fields remain in responses. A `saveRole` without
+`project_ids` keeps the role's existing project grants.
+
+### Feedback
+
+`Feedback = {id, skill_id, skill_name, kind: wrong|outdated|unclear|other,
+body, status: open|fixed|dismissed, author, skill_revision, created_at,
+resolved_at, resolved_by, note}`. `author` is the reporter's email, plus
+`(key NAME)` when reported with an API key; `skill_revision` is the skill's
+`updated_at` at report time.
+
+| Function | Auth | Arguments | Result |
+| --- | --- | --- | --- |
+| `feedback.report` | session or key with `skills:read` on the skill (read-only keys included) | `skill` (name or id), `kind` (default `wrong`), `body` (≤ 4000 chars) | `Feedback`. 30 per hour per person (429 after). Audited. |
+| `feedback.list` | session or key | optional `skill`, `status` (`open` default, `fixed`, `dismissed`, `all`) | `Feedback[]` on skills the caller can read, newest first, at most 500 |
+| `feedback.resolve` | session or key with `skills:write` on the skill | `id`, `status` (`fixed`/`dismissed`), optional `note` (≤ 1000 chars) | `Feedback`. Audited, including denials. |
+
+### Publish gate
+
+Applies to every skill write (`skills.save`, `agent.skills.upload`) and to
+`skills.approve`, for owners and members alike:
+
+* Body (content without YAML frontmatter) over 2000 words: refused. Over
+  1000 words: allowed with a warning in `warnings`.
+* Description (`summary`, and frontmatter `description`) over 300
+  characters: refused.
+* Outside the Personal project: name, summary or content containing a term
+  from the workspace's `banned_terms` setting (case-insensitive, whole word)
+  is refused with an error naming the term and suggesting neutral wording
+  ("the Whagons developer", "the operator").
+
+`word_count` is computed from the content when it is written, like
+`content_hash`; `open_feedback` is counted from `skill_feedback` on read.
 
 ## Browser functions (session token)
 
@@ -100,11 +158,12 @@ keys that outlive its own revocation.
 | `auth.switchWorkspace` | `workspace_id` | |
 | `team.list`, `team.invite` (`email`, `role_id`), `team.remove` (`id`) | | Invite and remove are owner only. Removal revokes the member's sessions and every key they created. |
 | `team.invitations.list`, `.accept` (`id`), `.reject` (`id`) | | For the signed-in account's own invitations. |
-| `skills.list`, `skills.get` (`id`/`name`), `skills.save`, `skills.approve` (`id`), `skills.delete` (`id`) | | Approve and delete are owner only. |
+| `skills.list`, `skills.get` (`id`/`name`), `skills.save`, `skills.approve` (`id`), `skills.delete` (`id`) | | Approve and delete are owner only. `skills.save` takes the same `project` and `resolves` arguments as `agent.skills.upload`. |
 | `apiKeys.list`, `apiKeys.create` (`name`, `scopes`, `expires_in_days`, `never_expires`), `apiKeys.revoke` (`id`) | | The plaintext key is returned once by `create`. |
 | `credentials.list`, `credentials.get` (`id`/`name`), `credentials.save`, `credentials.delete` (`id`) | | `get` is audited. |
 | `access.snapshot`, `access.state`, `access.vault` | — | Role state; the role-filtered vault for members. |
-| `access.saveRole` (`role`), `access.deleteRole` (`id`), `access.assignRole` (`id`, `role_id`) | | Owner only. |
+| `access.saveRole` (`role`), `access.deleteRole` (`id`), `access.assignRole` (`id`, `role_id`) | | Owner only. `role.project_ids` grants whole projects. |
+| `settings.get`, `settings.save` (`banned_terms: string[]`) | | Owner only. Returns `{banned_terms}`. At most 200 terms of up to 100 characters; duplicates (case-insensitive) are dropped. |
 | `skills.sync`, `apiKeys.sync`, `credentials.sync`, `team.membersSync`, `team.invitationsSync` | `ownerId` | Owner-only collections; the UI polls them. No secret columns. |
 | `audit.list` | optional `limit` (≤ 500), `before` (ISO time) | Owner only. Every audit event, newest first. |
 | `audit.credentialReads` | optional `actor_email`, `api_key_id`, `credential_id`, `limit`, `before` | Owner only. Credential reads with `result` = `allowed` / `denied` / `failed`. Backs the Access log page. |
@@ -115,7 +174,11 @@ keys that outlive its own revocation.
 `Authorization: Bearer <ADMIN_TOKEN>`. They return 404 unless the
 `ADMIN_TOKEN` secret (at least 32 characters) is set. They exist for migration
 and rotation; see DESIGN.md §4.3 and `tools/migrate/`. They never return
-plaintext secrets.
+plaintext secrets. Exports carry the Gonvex-format tables under `tables` and
+the newer tables (`skill_projects`, `skill_access_role_grants`,
+`skill_feedback`, `skill_workspace_settings`, plus `item_projects`) under
+`vault`; an import without `vault` is backfilled (default projects, legacy
+JSON role grants).
 
 ## Other routes
 

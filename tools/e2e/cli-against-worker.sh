@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Builds whagons-dev from this checkout and drives it against the Worker's
 # HTTP API on synthetic data: migrate fixtures in, then credentials, skills,
-# managed sync, the daemon picking up a newly published skill, and logout
-# revocation. Everything runs under a throwaway $HOME.
+# managed sync, projects and skill feedback, the daemon picking up a newly
+# published skill, and logout revocation. Everything runs under a throwaway $HOME.
 #
 #   tools/e2e/cli-against-worker.sh --local
 #       starts `wrangler dev` with a throwaway key and admin token
@@ -85,6 +85,23 @@ cli skills get fixture-skill-3 --output "$work/skill.md"
 head -1 "$work/skill.md" | grep -q '^---$' || fail "skills get"
 cli skills update
 [ "$(find "$HOME/.whagons-dev/skills" -mindepth 1 -maxdepth 1 -type d | wc -l)" -eq 11 ] || fail "managed skills not installed"
+
+step "projects, feedback report (read-only member key), resolve, publish --resolves"
+cli projects list | grep -q '^Whagons' || fail "projects list"
+cli skills list | awk -F'\t' '$1=="fixture-skill-1" && $3=="Whagons"{found=1} END{exit !found}' || fail "skills list project column"
+member_key="$(jq -r .apiKeys.skill_fixturekey_member "$work/material.json")"
+WHAGONS_DEV_API_KEY="$member_key" cli skills report fixture-skill-1 "Step 2 names a flag that no longer exists." >/dev/null
+echo "the example uses the v1 path" | WHAGONS_DEV_API_KEY="$member_key" cli skills report fixture-skill-1 --kind outdated - >/dev/null
+ids="$(cli skills feedback --skill fixture-skill-1 | awk -F'\t' '/^fb_/{print $1}')"
+[ "$(echo "$ids" | wc -l)" -eq 2 ] || fail "expected 2 open reports"
+cli skills resolve "$(echo "$ids" | sed -n 2p)" --dismiss --note "duplicate" >/dev/null
+cli skills get fixture-skill-1 --output "$work/fixture-skill-1.md"
+printf '\n## Flags\n\nUse the v2 flag names.\n' >> "$work/fixture-skill-1.md"
+(cd "$work" && WHAGONS_DEV_REVIEW_COMMAND='cat >/dev/null; echo "{\"verdict\":\"publish\",\"problems\":[]}"' \
+  cli skills publish "$work/fixture-skill-1.md" --resolves "$(echo "$ids" | sed -n 1p)") >/dev/null
+cli skills feedback --skill fixture-skill-1 | grep -q '^No open feedback' || fail "reports still open after publish --resolves"
+[ "$(cli skills feedback --skill fixture-skill-1 --all | grep -cE $'\t(fixed|dismissed)\t')" -eq 2 ] || fail "expected one fixed and one dismissed report"
+echo "reported, dismissed and resolved by publish"
 
 step "daemon picks up a newly published skill (polls every 20s)"
 cli daemon --interval 60s --no-self-update >"$work/daemon.log" 2>&1 &

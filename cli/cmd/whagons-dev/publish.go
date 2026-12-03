@@ -204,6 +204,8 @@ Block the update if any of these hold:
 - An instruction contradicts itself, another published skill below, or the repository instructions below.
 - The change rewrites parts unrelated to its purpose.
 - The description no longer matches what the skill does.
+- The skill covers more than one job. A skill does one job an agent would look up on its own (for example "deploy the API"); one that bundles unrelated jobs (deploys, DNS, SSH hosts, billing, several unrelated domains) must be split. Name each separate job you found and suggest the split, as "covers unrelated jobs: A; B; C. Split into skills for A, B and C".
+- The description (frontmatter "description") lacks a clear trigger (when an agent should use the skill) or a boundary (what it excludes, or "use X instead" for nearby tasks). Say which is missing.
 Do not block for style preferences, or for unchanged text unless the change creates a contradiction with it.
 
 Reply with only one JSON object: {"verdict":"publish"|"block","problems":["specific problem, quoting the text"]}
@@ -326,6 +328,17 @@ func checkPublish(name, current, proposed string, others map[string]string) (pub
 // the API key belongs to the workspace owner; anyone else gets a pending
 // proposal, and changes to a published skill are refused.
 func publishSkill(client *Client, apiKey, path, id, name, summary string) (Skill, error) {
+	return publishSkillWith(client, apiKey, path, id, name, summary, publishOptions{})
+}
+
+// publishOptions carries the optional publish arguments: feedback reports the
+// update fixes (closed in the same write) and the target project.
+type publishOptions struct {
+	Resolves []string
+	Project  string
+}
+
+func publishSkillWith(client *Client, apiKey, path, id, name, summary string, options publishOptions) (Skill, error) {
 	contentBytes, err := readRegularFile(path, maxSkillBytes)
 	if err != nil {
 		return Skill{}, err
@@ -363,12 +376,22 @@ func publishSkill(client *Client, apiKey, path, id, name, summary string) (Skill
 	if id == "" {
 		id = "cloud-" + name
 	}
+	request := map[string]any{"apiKey": apiKey, "id": id, "name": name, "summary": summary, "content": content, "publish": true}
+	if len(options.Resolves) > 0 {
+		request["resolves"] = options.Resolves
+	}
+	if options.Project != "" {
+		request["project"] = options.Project
+	}
 	var skill Skill
-	err = client.Mutation("agent.skills.upload", map[string]any{"apiKey": apiKey, "id": id, "name": name, "summary": summary, "content": content, "publish": true}, &skill)
+	err = client.Mutation("agent.skills.upload", request, &skill)
 	return skill, err
 }
 
 func reportPublish(skill Skill) {
+	for _, warning := range skill.Warnings {
+		fmt.Printf("warning: %s\n", warning)
+	}
 	if skill.Approved {
 		fmt.Printf("✓ Published %s. It is live for every developer now; running whagons-dev daemons install it within seconds.\n", skill.Name)
 		return

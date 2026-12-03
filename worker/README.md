@@ -12,6 +12,7 @@ src/functions.ts  every vault function (ported from gonvex/*.go, same paths and 
 src/context.ts    sessions, API keys, roles, per-item grants
 src/crypto.ts     encv2/encv1 credential encryption (byte-compatible with Go)
 src/schema.ts     SQLite migrations
+../shared/vault-api.ts  record shapes and publish-gate rules shared with the UI (src/)
 ```
 
 ## Develop and test

@@ -60,6 +60,17 @@ describe("admin endpoints", () => {
     // The member's role (one credential) carries over.
     const memberKey = fixture.apiKeys.skill_fixturekey_member;
     expect((await ok("agent.credentials.list", { apiKey: memberKey })).map((c: any) => c.name)).toEqual(["fixture-credential-0"]);
+    // Import backfills projects: every item lands in the workspace's default
+    // project, each workspace gets an owner-only Personal project, and legacy
+    // JSON role grants become skill_access_role_grants rows.
+    const session = fixture.sessions.skill_fixturesession_live;
+    const projects = await ok("projects.list", { sessionToken: session });
+    expect(projects.map((p: any) => [p.name, p.personal])).toEqual([["Whagons", false], ["Personal", true]]);
+    expect(projects[0].skill_count).toBe(12);
+    expect(projects[0].credential_count).toBe(7);
+    const state = await ok("access.state", { sessionToken: session });
+    expect(state.roles.find((r: any) => r.id !== "full").credential_ids).toHaveLength(1);
+    expect((await ok("skills.list", { sessionToken: session })).every((s: any) => s.project_id === projects[0].id && s.word_count > 0)).toBe(true);
 
     // Legacy rows were re-encrypted at import; reencrypt has nothing left to do.
     expect((await admin("reencrypt", { method: "POST" })).body.result).toMatchObject({ total: 7, rewritten: 0, failed: 0 });

@@ -3,15 +3,21 @@
 // strings. See docs/cloudflare/DESIGN.md §2.2 and §4.4.
 
 import {
-  Ctx, DEFAULT_GOOGLE_CLIENT_ID, LIMITS, PENDING_ERROR, SCOPES, type AccessRole, type Identity, type Row,
-  callerRole, fullAccess, identityAllowed, identityRole, isOwner, normalizeScopes, parseRole, readRole,
-  requireAccess, roleAllows, verifyAPIKey, verifySession, verifySessionIdentity,
+  Ctx, DEFAULT_GOOGLE_CLIENT_ID, LIMITS, PENDING_ERROR, SCOPES, type Access, type AccessRole, type Caller, type Identity, type Item, type Row,
+  allows, callerAny, callerRole, ensureProjects, fullAccess, identityAllowed, identityRole, isOwner, normalizeScopes, parseRole,
+  randomProjectID, readRole, requireAccess, roleAllows, roleGrants, scopedID, verifyAPIKey, verifySession, verifySessionIdentity,
 } from "./context";
 import { decryptSecret, encryptSecret } from "./crypto";
 import {
   DAY_MS, VaultError, addMs, byteLength, deny, hasControl, hasSpace, hashToken, nowISO, randomID, randomToken,
   sha256Hex, splitCSV, unauthorized,
 } from "./util";
+import {
+  FEEDBACK_KINDS, FEEDBACK_STATUSES, GATE, countWords, findBannedTerm, frontmatterDescription, gatedText,
+  type CredentialMeta, type CredentialSyncRow, type Feedback, type Project, type SavedSkill, type SkillMeta, type SkillSyncRow,
+} from "../../shared/vault-api.ts";
+
+export { GATE, countWords, findBannedTerm };
 
 type Args = Record<string, unknown>;
 type Handler = (c: Ctx, args: Args, prepared?: unknown) => Promise<unknown>;
@@ -29,19 +35,26 @@ const deleted = (value: boolean) => ({ deleted: value });
 // ---------------------------------------------------------------------------
 // Row shapes
 
-type SkillMeta = { id: string; name: string; summary: string; created_at: string; updated_at: string; approved: boolean };
-type CredentialMeta = { id: string; name: string; summary: string; created_at: string; updated_at: string };
+// SkillMeta, CredentialMeta, Project, Feedback and SavedSkill are defined in
+// shared/vault-api.ts, which the UI imports too.
 
 function skillMeta(row: Row): SkillMeta {
   return {
     id: s(row.id), name: s(row.name), summary: s(row.summary), created_at: s(row.created_at), updated_at: s(row.updated_at),
     approved: row.approved_at !== null && row.approved_at !== undefined,
+    project_id: s(row.project_id), word_count: Number(row.word_count ?? 0), open_feedback: Number(row.open_feedback ?? 0),
   };
 }
 
 function credentialMeta(row: Row): CredentialMeta {
-  return { id: s(row.id), name: s(row.name), summary: s(row.summary), created_at: s(row.created_at), updated_at: s(row.updated_at) };
+  return {
+    id: s(row.id), name: s(row.name), summary: s(row.summary), created_at: s(row.created_at), updated_at: s(row.updated_at),
+    project_id: s(row.project_id),
+  };
 }
+
+// Open feedback is counted when read, never stored on the skill.
+const OPEN_FEEDBACK = `(select count(*) from skill_feedback f where f.workspace_owner_id = skills.owner_id and f.skill_id = skills.id and f.status = 'open') as open_feedback`;
 
 function apiKeyRecord(row: Row, canRevoke = false) {
   const record: Record<string, unknown> = {
@@ -76,7 +89,7 @@ function sortByNameThenNewest<T extends { name: string; updated_at: string }>(it
 
 function listSkills(c: Ctx, workspace: string, approvedOnly: boolean): SkillMeta[] {
   const rows = c.all(
-    `select id, name, summary, created_at, updated_at, approved_at from skills
+    `select id, name, summary, created_at, updated_at, approved_at, project_id, word_count, ${OPEN_FEEDBACK} from skills
      where owner_id = ? and (? = 0 or approved_at is not null) order by name_key, updated_at desc`,
     workspace, approvedOnly ? 1 : 0,
   );
@@ -88,13 +101,6 @@ function listSkills(c: Ctx, workspace: string, approvedOnly: boolean): SkillMeta
     if (!current || skill.updated_at > current.updated_at) byKey.set(key, skill);
   }
   return sortByNameThenNewest([...byKey.values()]);
-}
-
-async function scopedID(workspace: string, rawID: string): Promise<string> {
-  const id = rawID.trim();
-  if (!id) return id;
-  const prefix = (await hashToken(workspace)).slice(0, 12) + "_";
-  return id.startsWith(prefix) ? id : prefix + id;
 }
 
 async function existingID(c: Ctx, table: "skills" | "skill_credentials", workspace: string, rawID: string, name: string): Promise<string> {
@@ -113,7 +119,7 @@ async function getSkill(c: Ctx, workspace: string, rawID: unknown, rawName: unkn
   const id = s(rawID).trim();
   const name = s(rawName).trim();
   const row = c.one(
-    `select * from skills where owner_id = ? and ((? <> '' and id = ?) or (? <> '' and name_key = ?))
+    `select *, ${OPEN_FEEDBACK} from skills where owner_id = ? and ((? <> '' and id = ?) or (? <> '' and name_key = ?))
      and (? = 0 or approved_at is not null) order by updated_at desc limit 1`,
     workspace, id, id, name, name.toLowerCase(), approvedOnly ? 1 : 0,
   );
@@ -121,10 +127,80 @@ async function getSkill(c: Ctx, workspace: string, rawID: unknown, rawName: unkn
   return { ...skillMeta(row), content: await c.skillContent(row) };
 }
 
-async function saveSkill(c: Ctx, workspace: string, rawID: string, rawName: string, rawSummary: string, rawContent: string, approved: boolean, approvedBy: string) {
-  const name = rawName.trim();
-  const content = rawContent.trim();
-  const summary = rawSummary;
+// ---------------------------------------------------------------------------
+// Publish gate (server side, for every caller). Size limits apply to every
+// project; banned personal terms to every project except Personal.
+
+function bannedTerms(c: Ctx, workspace: string): string[] {
+  const row = c.one<{ value: string }>("select value from skill_workspace_settings where workspace_owner_id = ? and key = 'banned_terms'", workspace);
+  if (!row) return [];
+  try {
+    const value = JSON.parse(row.value);
+    return Array.isArray(value) ? value.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+function checkBannedTerms(c: Ctx, workspace: string, text: string) {
+  const term = findBannedTerm(bannedTerms(c, workspace), text);
+  if (term) {
+    throw new VaultError(
+      `skill contains the banned term "${term}"; replace personal references with neutral wording such as "the Whagons developer" or "the operator"`,
+    );
+  }
+}
+
+// Returns warnings; throws on a hard failure.
+function publishGate(c: Ctx, workspace: string, skill: { name: string; summary: string; content: string; projectID: string }, personalID: string): string[] {
+  const warnings: string[] = [];
+  for (const description of [skill.summary.trim(), frontmatterDescription(skill.content)]) {
+    const chars = [...description].length;
+    if (chars > GATE.maxDescriptionChars) {
+      throw new VaultError(`skill description is ${chars} characters; the limit is ${GATE.maxDescriptionChars}`);
+    }
+  }
+  const words = countWords(skill.content);
+  if (words > GATE.maxWords) {
+    throw new VaultError(`skill body is ${words} words; the limit is ${GATE.maxWords}. Split it or move reference material out`);
+  }
+  if (words > GATE.warnWords) warnings.push(`skill body is ${words} words; keep skills under ${GATE.warnWords} words`);
+  if (skill.projectID !== personalID) checkBannedTerms(c, workspace, gatedText(skill));
+  return warnings;
+}
+
+// ---------------------------------------------------------------------------
+// Projects
+
+type ProjectRow = { id: string; name: string; personal: number };
+
+function findProject(c: Ctx, workspace: string, raw: unknown): ProjectRow {
+  const value = s(raw).trim();
+  const row = value ? c.one<ProjectRow>(
+    "select id, name, personal from skill_projects where workspace_owner_id = ? and (id = ? or name_key = ?) order by case when id = ? then 0 else 1 end limit 1",
+    workspace, value, value.toLowerCase(), value,
+  ) : null;
+  if (!row) throw new VaultError("project not found", 404);
+  return row;
+}
+
+function projectArg(args: Args): string {
+  return s(args.project_id).trim() || s(args.project).trim();
+}
+
+const MOVE_OWNER_ONLY = "only the workspace owner can move items between projects";
+const PERSONAL_DENIED = "your role does not allow access to this item";
+
+type SaveSkillInput = {
+  id: string; name: string; summary: string; content: string; approved: boolean; approvedBy: string;
+  project: string; resolves: string[]; caller: Caller;
+};
+
+async function saveSkill(c: Ctx, workspace: string, input: SaveSkillInput): Promise<SavedSkill> {
+  const name = input.name.trim();
+  const content = input.content.trim();
+  const summary = input.summary;
+  const { caller, approved, approvedBy } = input;
   if (!name) throw new VaultError("skill name is required");
   if (!content) throw new VaultError("skill content is required");
   if (byteLength(name) > LIMITS.maxNameLength || byteLength(summary) > LIMITS.maxSummaryLength) {
@@ -133,14 +209,30 @@ async function saveSkill(c: Ctx, workspace: string, rawID: string, rawName: stri
   if (hasControl(name) || hasControl(summary)) throw new VaultError("skill name or summary contains control characters");
   const contentBytes = byteLength(content);
   if (contentBytes > LIMITS.maxSkillContentBytes) throw new VaultError(`skill content exceeds the ${LIMITS.maxSkillContentBytes}-byte limit`);
-  let id = rawID.trim() || randomID();
+  let id = input.id.trim() || randomID();
   if (id.length > 240) throw new VaultError("skill id is too long");
   id = await existingID(c, "skills", workspace, id, name);
-  const exists = !!c.one("select 1 as ok from skills where owner_id = ? and id = ?", workspace, id);
-  if (!exists) {
+  const existing = c.one<{ project_id: string }>("select project_id from skills where owner_id = ? and id = ?", workspace, id);
+  if (!existing) {
     const count = Number(c.one<{ n: number }>("select count(*) as n from skills where owner_id = ?", workspace)?.n ?? 0);
     if (count >= LIMITS.maxWorkspaceSkills) throw new VaultError(`workspace skill limit reached (${LIMITS.maxWorkspaceSkills})`);
   }
+  let projectID = existing?.project_id || caller.projects.defaultID;
+  if (input.project) {
+    const target = findProject(c, workspace, input.project);
+    if (existing && target.id !== existing.project_id && !caller.access.owner) throw deny(MOVE_OWNER_ONLY);
+    if (target.personal && !caller.access.owner) throw deny(PERSONAL_DENIED);
+    projectID = target.id;
+  }
+  const warnings = publishGate(c, workspace, { name, summary, content, projectID }, caller.projects.personalID);
+  const resolves = [...new Set(input.resolves.map((value) => value.trim()).filter(Boolean))];
+  if (resolves.length > 50) throw new VaultError("a publish can resolve at most 50 feedback reports");
+  for (const feedbackID of resolves) {
+    if (!c.one("select 1 as ok from skill_feedback where workspace_owner_id = ? and id = ? and skill_id = ?", workspace, feedbackID, id)) {
+      throw new VaultError(`feedback ${feedbackID} is not a report on this skill`);
+    }
+  }
+  if (resolves.length && !approved) warnings.push("feedback stays open until the workspace owner publishes this proposal");
   const hash = await sha256Hex(content);
   let inline = content;
   let r2Key: string | null = null;
@@ -153,50 +245,99 @@ async function saveSkill(c: Ctx, workspace: string, rawID: string, rawName: stri
   const summaryTrimmed = summary.trim();
   const now = nowISO();
   const approvedAt = approved ? now : null;
-  const row = c.one<{ created_at: string }>(
-    `insert into skills (id, owner_id, name, name_key, summary, content, content_r2_key, content_hash, approved_at, approved_by, created_at, updated_at)
-     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     on conflict (id) do update set name = excluded.name, name_key = excluded.name_key, summary = excluded.summary,
-       content = excluded.content, content_r2_key = excluded.content_r2_key, content_hash = excluded.content_hash,
-       approved_at = excluded.approved_at, approved_by = excluded.approved_by, updated_at = excluded.updated_at
-     where skills.owner_id = excluded.owner_id
-     returning created_at`,
-    id, workspace, name, name.toLowerCase(), summaryTrimmed, inline, r2Key, hash, approvedAt, approvedBy, now, now,
-  );
+  const words = countWords(content);
+  const resolver = approved && resolves.length ? actorLabel(c, caller) : "";
+  const row = c.tx(() => {
+    const saved = c.one<{ created_at: string }>(
+      `insert into skills (id, owner_id, name, name_key, summary, content, content_r2_key, content_hash, approved_at, approved_by, created_at, updated_at, project_id, word_count)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       on conflict (id) do update set name = excluded.name, name_key = excluded.name_key, summary = excluded.summary,
+         content = excluded.content, content_r2_key = excluded.content_r2_key, content_hash = excluded.content_hash,
+         approved_at = excluded.approved_at, approved_by = excluded.approved_by, updated_at = excluded.updated_at,
+         project_id = excluded.project_id, word_count = excluded.word_count
+       where skills.owner_id = excluded.owner_id
+       returning created_at`,
+      id, workspace, name, name.toLowerCase(), summaryTrimmed, inline, r2Key, hash, approvedAt, approvedBy, now, now, projectID, words,
+    );
+    if (saved && resolver) {
+      for (const feedbackID of resolves) {
+        c.run(
+          "update skill_feedback set status = 'fixed', resolved_at = ?, resolved_by = ?, note = ? where workspace_owner_id = ? and id = ? and skill_id = ?",
+          now, resolver, "fixed by publish", workspace, feedbackID, id,
+        );
+      }
+    }
+    return saved;
+  });
   if (!row) throw new VaultError("skill id is unavailable");
-  return { id, name, summary: summaryTrimmed, created_at: s(row.created_at), updated_at: now, approved, content };
+  if (resolver) {
+    for (const feedbackID of resolves) {
+      c.audit({ action: "feedback.resolve", targetType: "skill", targetID: id, targetName: name, detail: `${feedbackID} fixed by publish` });
+    }
+  }
+  const openFeedback = Number(c.one<{ n: number }>(
+    "select count(*) as n from skill_feedback where workspace_owner_id = ? and skill_id = ? and status = 'open'", workspace, id,
+  )?.n ?? 0);
+  return {
+    id, name, summary: summaryTrimmed, created_at: s(row.created_at), updated_at: now, approved, content,
+    project_id: projectID, word_count: words, open_feedback: openFeedback, warnings,
+  };
 }
 
 const OWNER_ONLY_SKILL_CHANGE = "only the workspace owner can change or delete a published skill; propose a new skill instead";
 
-async function writeWorkspaceSkill(c: Ctx, workspace: string, actor: string, owner: boolean, publish: boolean, args: Args) {
+function resolvesArg(args: Args): string[] {
+  if (args.resolves === undefined || args.resolves === null) return [];
+  if (!Array.isArray(args.resolves)) throw new VaultError("resolves must be a list of feedback ids");
+  return args.resolves.map((value) => s(value));
+}
+
+async function writeWorkspaceSkill(c: Ctx, caller: Caller, actor: string, owner: boolean, publish: boolean, args: Args) {
+  const workspace = caller.workspace;
   const id = s(args.id);
   const name = s(args.name);
+  const input = { id, name, summary: s(args.summary), content: s(args.content), project: projectArg(args), resolves: resolvesArg(args), caller };
   if (!owner) {
     const existing = await existingID(c, "skills", workspace, id, name);
     if (c.one("select 1 as ok from skills where owner_id = ? and id = ? and approved_at is not null", workspace, existing)) {
       throw deny(OWNER_ONLY_SKILL_CHANGE);
     }
-    return saveSkill(c, workspace, id, name, s(args.summary), s(args.content), false, "");
+    return saveSkill(c, workspace, { ...input, approved: false, approvedBy: "" });
   }
-  return saveSkill(c, workspace, id, name, s(args.summary), s(args.content), publish, publish ? actor : "");
+  return saveSkill(c, workspace, { ...input, approved: publish, approvedBy: publish ? actor : "" });
 }
 
+// Deleting an item also removes its grants and (for skills) its feedback.
 function deleteSkill(c: Ctx, workspace: string, rawID: unknown) {
   const id = s(rawID).trim();
   if (!id) throw new VaultError("skill id is required");
-  return deleted(c.run("delete from skills where owner_id = ? and id = ?", workspace, id) > 0);
+  return deleted(c.tx(() => {
+    const count = c.run("delete from skills where owner_id = ? and id = ?", workspace, id);
+    if (count) {
+      c.run("delete from skill_access_role_grants where workspace_owner_id = ? and kind = 'skill' and target_id = ?", workspace, id);
+      c.run("delete from skill_feedback where workspace_owner_id = ? and skill_id = ?", workspace, id);
+    }
+    return count;
+  }) > 0);
 }
 
-function filterRole<T extends { id: string }>(rows: T[], role: AccessRole, scope: string): T[] {
-  return rows.filter((row) => roleAllows(role, scope, row.id));
+function filterAccess<T extends Item>(rows: T[], access: Access, scope: string): T[] {
+  return rows.filter((row) => allows(access, scope, row));
+}
+
+// "email" for sessions, "email (key NAME)" for API keys.
+function actorLabel(c: Ctx, caller: Caller): string {
+  const email = lookupUser(c, caller.identity.ownerID)?.email ?? caller.identity.ownerID;
+  if (!caller.key) return email;
+  const key = c.one<{ name: string }>("select name from skill_api_keys where id = ?", caller.key.keyID);
+  return `${email} (key ${key?.name ?? caller.key.keyID})`;
 }
 
 // ---------------------------------------------------------------------------
 // Credentials
 
 function listCredentialMeta(c: Ctx, workspace: string): CredentialMeta[] {
-  const rows = c.all("select id, name, summary, created_at, updated_at from skill_credentials where owner_id = ? order by name_key, updated_at desc", workspace);
+  const rows = c.all("select id, name, summary, created_at, updated_at, project_id from skill_credentials where owner_id = ? order by name_key, updated_at desc", workspace);
   const byName = new Map<string, CredentialMeta>();
   for (const row of rows) {
     const meta = credentialMeta(row);
@@ -211,7 +352,7 @@ async function getCredential(c: Ctx, workspace: string, rawID: unknown, rawName:
   const id = s(rawID).trim();
   const name = s(rawName).trim();
   const row = c.one(
-    `select id, name, summary, secret_value, created_at, updated_at from skill_credentials
+    `select id, name, summary, secret_value, created_at, updated_at, project_id from skill_credentials
      where owner_id = ? and ((? <> '' and id = ?) or (? <> '' and name_key = ?)) order by updated_at desc limit 1`,
     workspace, id, id, name, name.toLowerCase(),
   );
@@ -225,7 +366,8 @@ async function getCredential(c: Ctx, workspace: string, rawID: unknown, rawName:
   return { ...meta, value: decrypted.value };
 }
 
-async function saveCredential(c: Ctx, workspace: string, args: Args) {
+async function saveCredential(c: Ctx, caller: Caller, args: Args) {
+  const workspace = caller.workspace;
   const name = s(args.name).trim();
   const value = s(args.value);
   const summary = s(args.summary);
@@ -241,8 +383,16 @@ async function saveCredential(c: Ctx, workspace: string, args: Args) {
   let id = s(args.id).trim() || randomID();
   if (id.length > 240) throw new VaultError("credential id is too long");
   id = await existingID(c, "skill_credentials", workspace, id, name);
-  const exists = !!c.one("select 1 as ok from skill_credentials where owner_id = ? and id = ?", workspace, id);
-  if (!exists) {
+  const existing = c.one<{ project_id: string }>("select project_id from skill_credentials where owner_id = ? and id = ?", workspace, id);
+  let projectID = existing?.project_id || caller.projects.defaultID;
+  const project = projectArg(args);
+  if (project) {
+    const target = findProject(c, workspace, project);
+    if (existing && target.id !== existing.project_id && !caller.access.owner) throw deny(MOVE_OWNER_ONLY);
+    if (target.personal && !caller.access.owner) throw deny(PERSONAL_DENIED);
+    projectID = target.id;
+  }
+  if (!existing) {
     const count = Number(c.one<{ n: number }>("select count(*) as n from skill_credentials where owner_id = ?", workspace)?.n ?? 0);
     if (count >= LIMITS.maxWorkspaceCredentials) throw new VaultError(`workspace credential limit reached (${LIMITS.maxWorkspaceCredentials})`);
   }
@@ -251,13 +401,13 @@ async function saveCredential(c: Ctx, workspace: string, args: Args) {
   let row: { created_at: string } | null;
   try {
     row = c.one<{ created_at: string }>(
-      `insert into skill_credentials (id, owner_id, name, name_key, summary, secret_value, created_at, updated_at)
-       values (?, ?, ?, ?, ?, ?, ?, ?)
+      `insert into skill_credentials (id, owner_id, name, name_key, summary, secret_value, created_at, updated_at, project_id)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?)
        on conflict (id) do update set name = excluded.name, name_key = excluded.name_key, summary = excluded.summary,
-         secret_value = excluded.secret_value, updated_at = excluded.updated_at
+         secret_value = excluded.secret_value, updated_at = excluded.updated_at, project_id = excluded.project_id
        where skill_credentials.owner_id = excluded.owner_id
        returning created_at`,
-      id, workspace, name, name.toLowerCase(), summary.trim(), stored, now, now,
+      id, workspace, name, name.toLowerCase(), summary.trim(), stored, now, now, projectID,
     );
   } catch (error) {
     if (/UNIQUE/i.test(String(error))) throw new VaultError("a credential with this name already exists");
@@ -265,14 +415,18 @@ async function saveCredential(c: Ctx, workspace: string, args: Args) {
   }
   if (!row) throw new VaultError("credential id is unavailable");
   c.audit({ action: "credential.save", targetType: "credential", targetID: id, targetName: name });
-  return { id, name, summary: summary.trim(), created_at: s(row.created_at), updated_at: now };
+  return { id, name, summary: summary.trim(), created_at: s(row.created_at), updated_at: now, project_id: projectID };
 }
 
 function deleteCredential(c: Ctx, workspace: string, rawID: unknown) {
   const id = s(rawID).trim();
   if (!id) throw new VaultError("credential id is required");
   const name = c.one<{ name: string }>("select name from skill_credentials where owner_id = ? and id = ?", workspace, id)?.name ?? "";
-  const result = deleted(c.run("delete from skill_credentials where owner_id = ? and id = ?", workspace, id) > 0);
+  const result = deleted(c.tx(() => {
+    const count = c.run("delete from skill_credentials where owner_id = ? and id = ?", workspace, id);
+    if (count) c.run("delete from skill_access_role_grants where workspace_owner_id = ? and kind = 'credential' and target_id = ?", workspace, id);
+    return count;
+  }) > 0);
   if (result.deleted) c.audit({ action: "credential.delete", targetType: "credential", targetID: id, targetName: name });
   return result;
 }
@@ -471,8 +625,15 @@ function accessState(c: Ctx, identity: Identity) {
   const state = { role, roles: [] as AccessRole[], assignments: {} as Record<string, string> };
   if (!isOwner(identity)) return state;
   state.roles.push(fullAccess());
-  for (const row of c.all<{ policy: string }>("select policy from skill_access_roles where workspace_owner_id = ? order by name", identity.workspaceID)) {
-    state.roles.push(parseRole(row.policy));
+  const grants = new Map<string, Array<{ kind: string; target_id: string }>>();
+  for (const grant of c.all<{ role_id: string; kind: string; target_id: string }>(
+    "select role_id, kind, target_id from skill_access_role_grants where workspace_owner_id = ?", identity.workspaceID,
+  )) {
+    if (!grants.has(grant.role_id)) grants.set(grant.role_id, []);
+    grants.get(grant.role_id)!.push(grant);
+  }
+  for (const row of c.all<{ id: string; policy: string }>("select id, policy from skill_access_roles where workspace_owner_id = ? order by name", identity.workspaceID)) {
+    state.roles.push(parseRole(row.policy, grants.get(row.id) ?? []));
   }
   const assignments = c.all<{ id: string; role_id: string }>(
     `select id, role_id from skill_workspace_members where workspace_owner_id = ?
@@ -483,23 +644,30 @@ function accessState(c: Ctx, identity: Identity) {
   return state;
 }
 
+// The member snapshot: only items the caller's role reaches, never Personal.
 async function accessVault(c: Ctx, args: Args) {
-  const { workspace, role } = await callerRole(c, args.sessionToken, false);
-  const skills: Row[] = [];
-  for (const row of c.all("select * from skills where owner_id = ?", workspace)) {
-    if (!roleAllows(role, SCOPES.skillsRead, s(row.id))) continue;
+  const { workspace, access } = await callerRole(c, args.sessionToken, false);
+  const skills: SkillSyncRow[] = [];
+  for (const row of c.all(`select *, ${OPEN_FEEDBACK} from skills where owner_id = ?`, workspace)) {
+    if (!allows(access, SCOPES.skillsRead, { id: s(row.id), project_id: s(row.project_id) })) continue;
     skills.push(skillSyncRow({ ...row, content: await c.skillContent(row) }));
   }
-  const credentials = c.all("select id, owner_id, name, summary, created_at, updated_at from skill_credentials where owner_id = ?", workspace)
-    .filter((row) => roleAllows(role, SCOPES.credentialsRead, s(row.id)));
+  const credentials = c.all("select id, owner_id, name, summary, created_at, updated_at, project_id from skill_credentials where owner_id = ?", workspace)
+    .filter((row) => allows(access, SCOPES.credentialsRead, { id: s(row.id), project_id: s(row.project_id) }))
+    .map(credentialSyncRow);
   return { skills, credentials, keys: await visibleAPIKeys(c, args.sessionToken) };
 }
 
-function skillSyncRow(row: Row): Row {
+function skillSyncRow(row: Row): SkillSyncRow {
   return {
-    id: row.id, owner_id: row.owner_id, name: row.name, summary: row.summary, content: row.content,
-    created_at: row.created_at, updated_at: row.updated_at, approved_at: row.approved_at ?? null, approved_by: row.approved_by,
+    id: s(row.id), owner_id: s(row.owner_id), name: s(row.name), summary: s(row.summary), content: s(row.content),
+    created_at: s(row.created_at), updated_at: s(row.updated_at), approved_at: row.approved_at == null ? null : s(row.approved_at), approved_by: s(row.approved_by),
+    project_id: s(row.project_id), word_count: Number(row.word_count ?? 0), open_feedback: Number(row.open_feedback ?? 0),
   };
+}
+
+function credentialSyncRow(row: Row): CredentialSyncRow {
+  return { ...credentialMeta(row), owner_id: s(row.owner_id) };
 }
 
 // ---------------------------------------------------------------------------
@@ -512,6 +680,104 @@ async function verifyWorkspaceSync(c: Ctx, args: Args): Promise<Identity> {
   if (!isOwner(identity)) throw deny("members must use permission-filtered queries");
   if (s(args.ownerId).trim() !== identity.workspaceID) throw deny("ownerId does not match the active workspace");
   return identity;
+}
+
+// ---------------------------------------------------------------------------
+// Projects, moves and feedback
+
+// Counts are computed from the item tables on every call and only include
+// items the caller may read.
+function listProjects(c: Ctx, caller: Caller): Project[] {
+  const { workspace, access } = caller;
+  const projects = c.all<{ id: string; name: string; personal: number }>(
+    "select id, name, personal from skill_projects where workspace_owner_id = ? order by personal, name_key", workspace,
+  );
+  const counts = new Map<string, { skills: number; credentials: number }>(projects.map((project) => [project.id, { skills: 0, credentials: 0 }]));
+  const visible = new Set<string>();
+  const tally = (table: string, scope: string, field: "skills" | "credentials") => {
+    for (const item of c.all<Item>(`select id, project_id from ${table} where owner_id = ?`, workspace)) {
+      if (!allows(access, scope, item)) continue;
+      visible.add(item.project_id);
+      const count = counts.get(item.project_id);
+      if (count) count[field]++;
+    }
+  };
+  tally("skills", SCOPES.skillsRead, "skills");
+  tally("skill_credentials", SCOPES.credentialsRead, "credentials");
+  const { role } = access;
+  const wholeWorkspace = (role.all_skills && role.scopes.includes(SCOPES.skillsRead)) || (role.all_credentials && role.scopes.includes(SCOPES.credentialsRead));
+  return projects
+    .filter((project) => (project.personal
+      ? access.owner
+      : access.owner || wholeWorkspace || visible.has(project.id) || (role.project_ids ?? []).includes(project.id)))
+    .map((project) => ({
+      id: project.id, name: project.name, personal: !!project.personal,
+      skill_count: counts.get(project.id)?.skills ?? 0, credential_count: counts.get(project.id)?.credentials ?? 0,
+    }));
+}
+
+async function moveItem(c: Ctx, args: Args, kind: "skill" | "credential") {
+  const caller = await callerAny(c, args);
+  const scope = kind === "skill" ? SCOPES.skillsWrite : SCOPES.credentialsWrite;
+  if (!caller.access.owner || !caller.role.scopes.includes(scope)) throw deny(MOVE_OWNER_ONLY);
+  const workspace = caller.workspace;
+  const table = kind === "skill" ? "skills" : "skill_credentials";
+  const selector = s(args.id).trim();
+  if (!selector) throw new VaultError(`${kind} id is required`);
+  const scoped = await scopedID(workspace, selector);
+  const item = c.one(
+    `select * from ${table} where owner_id = ? and (id = ? or id = ? or name_key = ?) order by case when id = ? then 0 when id = ? then 1 else 2 end, updated_at desc limit 1`,
+    workspace, selector, scoped, selector.toLowerCase(), selector, scoped,
+  );
+  if (!item) throw new VaultError(`${kind} not found`, 404);
+  const target = findProject(c, workspace, args.project_id ?? args.project);
+  if (kind === "skill" && !target.personal) {
+    checkBannedTerms(c, workspace, gatedText({ name: s(item.name), summary: s(item.summary), content: await c.skillContent(item) }));
+  }
+  c.tx(() => {
+    c.run(`update ${table} set project_id = ? where owner_id = ? and id = ?`, target.id, workspace, s(item.id));
+    // Personal items are never grantable, so grants on a moved item lapse.
+    if (target.personal) {
+      c.run("delete from skill_access_role_grants where workspace_owner_id = ? and kind = ? and target_id = ?", workspace, kind, s(item.id));
+    }
+  });
+  c.audit({ action: `${kind}.move`, targetType: kind, targetID: s(item.id), targetName: s(item.name), detail: `to ${target.name}` });
+  if (kind === "skill") {
+    const row = c.one(`select id, name, summary, created_at, updated_at, approved_at, project_id, word_count, ${OPEN_FEEDBACK} from skills where owner_id = ? and id = ?`, workspace, s(item.id));
+    return skillMeta(row!);
+  }
+  return credentialMeta(c.one("select id, name, summary, created_at, updated_at, project_id from skill_credentials where owner_id = ? and id = ?", workspace, s(item.id))!);
+}
+
+// Newlines and tabs are fine in a report; other control characters are not.
+const FEEDBACK_CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
+
+type FeedbackRecord = Feedback & { project_id: string };
+
+function feedbackRows(c: Ctx, workspace: string, where: string, bindings: unknown[]): FeedbackRecord[] {
+  return c.all<FeedbackRecord>(
+    `select f.id, f.skill_id, coalesce(sk.name, '') as skill_name, f.kind, f.body, f.status, f.author, f.skill_revision,
+            f.created_at, f.resolved_at, f.resolved_by, f.note, coalesce(sk.project_id, '') as project_id
+     from skill_feedback f join skills sk on sk.owner_id = f.workspace_owner_id and sk.id = f.skill_id
+     where f.workspace_owner_id = ? and ${where} order by f.created_at desc, f.id limit 500`,
+    workspace, ...bindings,
+  );
+}
+
+// Resolve a skill by id, workspace-scoped id or name for a caller holding
+// scope on it. Hidden and missing skills look the same.
+function findSkillFor(c: Ctx, caller: Caller, scope: string, raw: unknown): { id: string; name: string; updated_at: string } {
+  const selector = s(raw).trim();
+  if (!selector) throw new VaultError("skill name or id is required");
+  const rows = c.all<{ id: string; name: string; updated_at: string; project_id: string }>(
+    "select id, name, updated_at, project_id from skills where owner_id = ? and (id = ? or name_key = ? or substr(id, 14) = ?) order by updated_at desc",
+    caller.workspace, selector, selector.toLowerCase(), selector,
+  );
+  const visible = rows.filter((row) => allows(caller.access, SCOPES.skillsRead, row));
+  if (!visible.length) throw new VaultError("skill not found", 404);
+  const skill = visible[0];
+  if (!allows(caller.access, scope, skill)) throw deny("your role does not allow access to this item");
+  return skill;
 }
 
 // ---------------------------------------------------------------------------
@@ -716,8 +982,8 @@ export const FUNCTIONS: Record<string, FunctionDef> = {
 
   "skills.list": { kind: "query", handler: async (c, args) => {
     const workspace = await verifySession(c, args.sessionToken);
-    const { role } = await callerRole(c, args.sessionToken, false);
-    return filterRole(listSkills(c, workspace, false), role, SCOPES.skillsRead);
+    const { access } = await callerRole(c, args.sessionToken, false);
+    return filterAccess(listSkills(c, workspace, false), access, SCOPES.skillsRead);
   } },
 
   "skills.get": { kind: "query", handler: async (c, args) => {
@@ -726,10 +992,10 @@ export const FUNCTIONS: Record<string, FunctionDef> = {
   } },
 
   "skills.save": { kind: "mutation", handler: async (c, args) => {
-    await requireAccess(c, args.sessionToken, false, SCOPES.skillsWrite, args.id, args.name);
-    const identity = await verifySessionIdentity(c, args.sessionToken);
+    const caller = await requireAccess(c, args.sessionToken, false, SCOPES.skillsWrite, args.id, args.name, projectArg(args));
+    const identity = caller.identity;
     if (identity.pendingOnly) throw deny(PENDING_ERROR);
-    const skill = await writeWorkspaceSkill(c, identity.workspaceID, identity.ownerID, isOwner(identity), true, args);
+    const skill = await writeWorkspaceSkill(c, caller, identity.ownerID, isOwner(identity), true, args);
     c.audit({ action: skill.approved ? "skill.publish" : "skill.propose", targetType: "skill", targetID: skill.id, targetName: skill.name });
     return skill;
   } },
@@ -740,6 +1006,12 @@ export const FUNCTIONS: Record<string, FunctionDef> = {
     const id = s(args.id).trim();
     if (!id) throw new VaultError("skill id is required");
     if (id.length > 240) throw new VaultError("skill id is too long");
+    const pending = c.one("select * from skills where owner_id = ? and id = ?", identity.workspaceID, id);
+    if (!pending) throw new VaultError("skill not found", 404);
+    const projects = ensureProjects(c, identity.workspaceID);
+    publishGate(c, identity.workspaceID, {
+      name: s(pending.name), summary: s(pending.summary), content: await c.skillContent(pending), projectID: s(pending.project_id),
+    }, projects.personalID);
     const now = nowISO();
     const count = c.run("update skills set approved_at = ?, approved_by = ?, updated_at = ? where owner_id = ? and id = ?",
       now, identity.ownerID, now, identity.workspaceID, id);
@@ -781,8 +1053,8 @@ export const FUNCTIONS: Record<string, FunctionDef> = {
 
   "credentials.list": { kind: "query", handler: async (c, args) => {
     const workspace = await verifySession(c, args.sessionToken);
-    const { role } = await callerRole(c, args.sessionToken, false);
-    return filterRole(listCredentialMeta(c, workspace), role, SCOPES.credentialsRead);
+    const { access } = await callerRole(c, args.sessionToken, false);
+    return filterAccess(listCredentialMeta(c, workspace), access, SCOPES.credentialsRead);
   } },
 
   "credentials.get": { kind: "mutation", handler: (c, args) => auditedRead(c, args, async () => {
@@ -791,8 +1063,9 @@ export const FUNCTIONS: Record<string, FunctionDef> = {
   }) },
 
   "credentials.save": { kind: "mutation", handler: async (c, args) => {
-    await requireAccess(c, args.sessionToken, false, SCOPES.credentialsWrite, args.id, args.name);
-    return saveCredential(c, await verifySession(c, args.sessionToken), args);
+    const caller = await requireAccess(c, args.sessionToken, false, SCOPES.credentialsWrite, args.id, args.name, projectArg(args));
+    await verifySession(c, args.sessionToken);
+    return saveCredential(c, caller, args);
   } },
 
   "credentials.delete": { kind: "mutation", handler: async (c, args) => {
@@ -814,11 +1087,14 @@ export const FUNCTIONS: Record<string, FunctionDef> = {
   "access.saveRole": { kind: "mutation", handler: async (c, args) => {
     const identity = await verifySessionIdentity(c, args.sessionToken);
     requireOwner(identity, "only the workspace owner can manage roles");
+    const workspace = identity.workspaceID;
     const input = (args.role ?? {}) as Partial<AccessRole>;
+    const list = (value: unknown) => (Array.isArray(value) ? [...new Set(value.map(String))] : []);
     const role: AccessRole = {
       id: s(input.id), name: s(input.name).trim(), description: s(input.description), scopes: [],
-      all_skills: !!input.all_skills, skill_ids: Array.isArray(input.skill_ids) ? input.skill_ids.map(String) : [],
-      all_credentials: !!input.all_credentials, credential_ids: Array.isArray(input.credential_ids) ? input.credential_ids.map(String) : [],
+      all_skills: !!input.all_skills, skill_ids: list(input.skill_ids),
+      all_credentials: !!input.all_credentials, credential_ids: list(input.credential_ids),
+      project_ids: list(input.project_ids),
     };
     if (!role.name || role.name.length > 80 || role.description.length > 500 || role.id === "full" || role.id.length > 240) {
       throw new VaultError("enter a role name of up to 80 characters");
@@ -827,30 +1103,49 @@ export const FUNCTIONS: Record<string, FunctionDef> = {
     for (const kind of ["skills", "credentials"]) {
       if (role.scopes.includes(`${kind}:write`) && !role.scopes.includes(`${kind}:read`)) throw new VaultError("editing requires read access");
     }
-    if (role.skill_ids.length > LIMITS.maxWorkspaceSkills || role.credential_ids.length > LIMITS.maxWorkspaceCredentials) {
+    if (role.skill_ids.length > LIMITS.maxWorkspaceSkills || role.credential_ids.length > LIMITS.maxWorkspaceCredentials || role.project_ids.length > LIMITS.maxProjects) {
       throw new VaultError("too many selected resources");
     }
+    if (role.id) {
+      const existing = readRole(c, workspace, role.id);
+      // Clients that predate projects send no project_ids; keep the grants.
+      if (!Array.isArray(input.project_ids)) role.project_ids = existing.project_ids;
+    }
+    const { personalID } = ensureProjects(c, workspace);
     for (const [table, ids] of [["skills", role.skill_ids], ["skill_credentials", role.credential_ids]] as const) {
       for (const id of ids) {
-        if (!c.one(`select 1 as ok from ${table} where owner_id = ? and id = ?`, identity.workspaceID, id)) {
-          throw new VaultError("a selected item no longer exists in this workspace");
-        }
+        const row = c.one<{ project_id: string }>(`select project_id from ${table} where owner_id = ? and id = ?`, workspace, id);
+        if (!row) throw new VaultError("a selected item no longer exists in this workspace");
+        if (row.project_id === personalID) throw new VaultError("items in the Personal project cannot be granted");
       }
+    }
+    for (const id of role.project_ids) {
+      const row = c.one<{ personal: number }>("select personal from skill_projects where workspace_owner_id = ? and id = ?", workspace, id);
+      if (!row) throw new VaultError("a selected project no longer exists in this workspace");
+      if (row.personal) throw new VaultError("the Personal project cannot be granted");
     }
     if (!role.id) {
       role.id = randomID();
-      const count = Number(c.one<{ n: number }>("select count(*) as n from skill_access_roles where workspace_owner_id = ?", identity.workspaceID)?.n ?? 0);
+      const count = Number(c.one<{ n: number }>("select count(*) as n from skill_access_roles where workspace_owner_id = ?", workspace)?.n ?? 0);
       if (count >= LIMITS.maxRoles) throw new VaultError("workspace role limit reached");
-    } else {
-      readRole(c, identity.workspaceID, role.id);
     }
-    c.run(
-      `insert into skill_access_roles (id, workspace_owner_id, name, policy) values (?, ?, ?, ?)
-       on conflict (id) do update set name = excluded.name, policy = excluded.policy where skill_access_roles.workspace_owner_id = excluded.workspace_owner_id`,
-      role.id, identity.workspaceID, role.name, JSON.stringify(role),
-    );
+    // Grants live in skill_access_role_grants; the policy keeps scopes and flags.
+    const policy = { id: role.id, name: role.name, description: role.description, scopes: role.scopes, all_skills: role.all_skills, all_credentials: role.all_credentials };
+    c.tx(() => {
+      c.run(
+        `insert into skill_access_roles (id, workspace_owner_id, name, policy) values (?, ?, ?, ?)
+         on conflict (id) do update set name = excluded.name, policy = excluded.policy where skill_access_roles.workspace_owner_id = excluded.workspace_owner_id`,
+        role.id, workspace, role.name, JSON.stringify(policy),
+      );
+      c.run("delete from skill_access_role_grants where workspace_owner_id = ? and role_id = ?", workspace, role.id);
+      for (const [kind, ids] of [["skill", role.skill_ids], ["credential", role.credential_ids], ["project", role.project_ids]] as const) {
+        for (const id of ids) {
+          c.run("insert into skill_access_role_grants (role_id, workspace_owner_id, kind, target_id) values (?, ?, ?, ?)", role.id, workspace, kind, id);
+        }
+      }
+    });
     c.audit({ action: "role.save", targetType: "role", targetID: role.id, targetName: role.name, detail: role.scopes.join(",") });
-    return role;
+    return parseRole(JSON.stringify(policy), roleGrants(c, workspace, role.id));
   } },
 
   "access.deleteRole": { kind: "mutation", handler: async (c, args) => {
@@ -864,7 +1159,11 @@ export const FUNCTIONS: Record<string, FunctionDef> = {
       identity.workspaceID, id, identity.workspaceID, id,
     );
     if (used) throw new VaultError("assign members and pending invitations another role first");
-    const result = deleted(c.run("delete from skill_access_roles where workspace_owner_id = ? and id = ?", identity.workspaceID, id) > 0);
+    const result = deleted(c.tx(() => {
+      const count = c.run("delete from skill_access_roles where workspace_owner_id = ? and id = ?", identity.workspaceID, id);
+      c.run("delete from skill_access_role_grants where workspace_owner_id = ? and role_id = ?", identity.workspaceID, id);
+      return count;
+    }) > 0);
     if (result.deleted) c.audit({ action: "role.delete", targetType: "role", targetID: id });
     return result;
   } },
@@ -888,8 +1187,8 @@ export const FUNCTIONS: Record<string, FunctionDef> = {
 
   "skills.sync": { kind: "sync", handler: async (c, args) => {
     const identity = await verifyWorkspaceSync(c, args);
-    const rows: Row[] = [];
-    for (const row of c.all("select * from skills where owner_id = ? order by updated_at desc", identity.workspaceID)) {
+    const rows: SkillSyncRow[] = [];
+    for (const row of c.all(`select *, ${OPEN_FEEDBACK} from skills where owner_id = ? order by updated_at desc`, identity.workspaceID)) {
       rows.push(skillSyncRow({ ...row, content: await c.skillContent(row) }));
     }
     return rows;
@@ -905,7 +1204,8 @@ export const FUNCTIONS: Record<string, FunctionDef> = {
 
   "credentials.sync": { kind: "sync", handler: async (c, args) => {
     const identity = await verifyWorkspaceSync(c, args);
-    return c.all("select id, owner_id, name, summary, created_at, updated_at from skill_credentials where owner_id = ? order by updated_at desc", identity.workspaceID);
+    return c.all("select id, owner_id, name, summary, created_at, updated_at, project_id from skill_credentials where owner_id = ? order by updated_at desc", identity.workspaceID)
+      .map(credentialSyncRow);
   } },
 
   "team.membersSync": { kind: "sync", handler: async (c, args) => {
@@ -960,8 +1260,8 @@ export const FUNCTIONS: Record<string, FunctionDef> = {
 
   "agent.skills.list": { kind: "query", handler: async (c, args) => {
     const key = await verifyAPIKey(c, args.apiKey, SCOPES.skillsRead);
-    const { role } = await callerRole(c, args.apiKey, true);
-    return filterRole(listSkills(c, key.workspace, true), role, SCOPES.skillsRead);
+    const { access } = await callerRole(c, args.apiKey, true);
+    return filterAccess(listSkills(c, key.workspace, true), access, SCOPES.skillsRead);
   } },
 
   "agent.skills.get": { kind: "query", handler: async (c, args) => {
@@ -971,10 +1271,10 @@ export const FUNCTIONS: Record<string, FunctionDef> = {
   } },
 
   "agent.skills.upload": { kind: "mutation", handler: async (c, args) => {
-    await requireAccess(c, args.apiKey, true, SCOPES.skillsWrite, args.id, args.name);
+    const caller = await requireAccess(c, args.apiKey, true, SCOPES.skillsWrite, args.id, args.name, projectArg(args));
     const key = await verifyAPIKey(c, args.apiKey, SCOPES.skillsWrite);
     const owner = !!key.createdBy && key.createdBy === key.workspace;
-    const skill = await writeWorkspaceSkill(c, key.workspace, key.workspace, owner, args.publish === true, args);
+    const skill = await writeWorkspaceSkill(c, caller, key.workspace, owner, args.publish === true, args);
     c.audit({ action: skill.approved ? "skill.publish" : "skill.propose", targetType: "skill", targetID: skill.id, targetName: skill.name });
     return skill;
   } },
@@ -1024,8 +1324,8 @@ export const FUNCTIONS: Record<string, FunctionDef> = {
 
   "agent.credentials.list": { kind: "query", handler: async (c, args) => {
     const key = await verifyAPIKey(c, args.apiKey, SCOPES.credentialsRead);
-    const { role } = await callerRole(c, args.apiKey, true);
-    return filterRole(listCredentialMeta(c, key.workspace), role, SCOPES.credentialsRead);
+    const { access } = await callerRole(c, args.apiKey, true);
+    return filterAccess(listCredentialMeta(c, key.workspace), access, SCOPES.credentialsRead);
   } },
 
   "agent.credentials.get": { kind: "query", handler: (c, args) => auditedRead(c, args, async () => {
@@ -1035,15 +1335,191 @@ export const FUNCTIONS: Record<string, FunctionDef> = {
   }) },
 
   "agent.credentials.save": { kind: "mutation", handler: async (c, args) => {
-    await requireAccess(c, args.apiKey, true, SCOPES.credentialsWrite, args.id, args.name);
-    const key = await verifyAPIKey(c, args.apiKey, SCOPES.credentialsWrite);
-    return saveCredential(c, key.workspace, args);
+    const caller = await requireAccess(c, args.apiKey, true, SCOPES.credentialsWrite, args.id, args.name, projectArg(args));
+    await verifyAPIKey(c, args.apiKey, SCOPES.credentialsWrite);
+    return saveCredential(c, caller, args);
   } },
 
   "agent.credentials.delete": { kind: "mutation", handler: async (c, args) => {
     await requireAccess(c, args.apiKey, true, SCOPES.credentialsWrite, args.id, "");
     const key = await verifyAPIKey(c, args.apiKey, SCOPES.credentialsWrite);
     return deleteCredential(c, key.workspace, args.id);
+  } },
+
+  // Projects. Members see only projects their role reaches; Personal is the
+  // owner's alone.
+
+  "projects.list": { kind: "query", handler: async (c, args) => {
+    const caller = await callerAny(c, args);
+    return listProjects(c, caller);
+  } },
+
+  "projects.save": { kind: "mutation", handler: async (c, args) => {
+    const identity = await verifySessionIdentity(c, args.sessionToken);
+    requireOwner(identity, "only the workspace owner can manage projects");
+    const workspace = identity.workspaceID;
+    ensureProjects(c, workspace);
+    const input = (args.project ?? {}) as { id?: unknown; name?: unknown; personal?: unknown };
+    const id = s(input.id).trim();
+    const name = s(input.name).trim();
+    if (!name || [...name].length > 80 || hasControl(name)) throw new VaultError("enter a project name of up to 80 characters");
+    const clash = c.one<{ id: string }>("select id from skill_projects where workspace_owner_id = ? and name_key = ?", workspace, name.toLowerCase());
+    if (clash && clash.id !== id) throw new VaultError("a project with this name already exists");
+    const now = nowISO();
+    let projectID = id;
+    if (id) {
+      const existing = c.one<{ personal: number }>("select personal from skill_projects where workspace_owner_id = ? and id = ?", workspace, id);
+      if (!existing) throw new VaultError("project not found", 404);
+      if (input.personal !== undefined && !!input.personal !== !!existing.personal) throw new VaultError("a project's personal flag cannot change");
+      c.run("update skill_projects set name = ?, name_key = ?, updated_at = ? where workspace_owner_id = ? and id = ?", name, name.toLowerCase(), now, workspace, id);
+    } else {
+      if (input.personal) throw new VaultError("a workspace has exactly one Personal project");
+      const count = Number(c.one<{ n: number }>("select count(*) as n from skill_projects where workspace_owner_id = ?", workspace)?.n ?? 0);
+      if (count >= LIMITS.maxProjects) throw new VaultError(`workspace project limit reached (${LIMITS.maxProjects})`);
+      projectID = randomProjectID();
+      c.run(
+        "insert into skill_projects (id, workspace_owner_id, name, name_key, personal, created_at, updated_at) values (?, ?, ?, ?, 0, ?, ?)",
+        projectID, workspace, name, name.toLowerCase(), now, now,
+      );
+    }
+    c.audit({ action: "project.save", targetType: "project", targetID: projectID, targetName: name });
+    const caller = await callerRole(c, args.sessionToken, false);
+    return listProjects(c, caller).find((project) => project.id === projectID);
+  } },
+
+  "projects.delete": { kind: "mutation", handler: async (c, args) => {
+    const identity = await verifySessionIdentity(c, args.sessionToken);
+    requireOwner(identity, "only the workspace owner can manage projects");
+    const workspace = identity.workspaceID;
+    const id = s(args.id).trim();
+    const project = c.one<{ name: string; personal: number }>("select name, personal from skill_projects where workspace_owner_id = ? and id = ?", workspace, id);
+    if (!project) return deleted(false);
+    if (project.personal) throw new VaultError("the Personal project cannot be deleted");
+    const used = c.one(
+      "select 1 as ok from skills where owner_id = ? and project_id = ? union all select 1 from skill_credentials where owner_id = ? and project_id = ? limit 1",
+      workspace, id, workspace, id,
+    );
+    if (used) throw new VaultError("move or delete this project's skills and credentials first");
+    if (!c.one("select 1 as ok from skill_projects where workspace_owner_id = ? and personal = 0 and id <> ? limit 1", workspace, id)) {
+      throw new VaultError("a workspace needs at least one shared project");
+    }
+    c.tx(() => {
+      c.run("delete from skill_projects where workspace_owner_id = ? and id = ?", workspace, id);
+      c.run("delete from skill_access_role_grants where workspace_owner_id = ? and kind = 'project' and target_id = ?", workspace, id);
+    });
+    c.audit({ action: "project.delete", targetType: "project", targetID: id, targetName: project.name });
+    return deleted(true);
+  } },
+
+  "skills.move": { kind: "mutation", handler: (c, args) => moveItem(c, args, "skill") },
+  "credentials.move": { kind: "mutation", handler: (c, args) => moveItem(c, args, "credential") },
+
+  // Feedback: agents report skills that are wrong; writers resolve reports.
+
+  "feedback.report": { kind: "mutation", handler: async (c, args) => {
+    const caller = await callerAny(c, args);
+    const skill = findSkillFor(c, caller, SCOPES.skillsRead, args.skill ?? args.skill_id ?? args.name);
+    const kind = s(args.kind).trim().toLowerCase() || "wrong";
+    if (!(FEEDBACK_KINDS as readonly string[]).includes(kind)) throw new VaultError(`feedback kind must be one of ${FEEDBACK_KINDS.join(", ")}`);
+    const body = s(args.body).trim();
+    if (!body) throw new VaultError("describe what is wrong and the evidence");
+    if ([...body].length > LIMITS.maxFeedbackBody) throw new VaultError(`feedback is limited to ${LIMITS.maxFeedbackBody} characters`);
+    if (FEEDBACK_CONTROL.test(body)) throw new VaultError("feedback contains control characters");
+    const now = nowISO();
+    const recent = Number(c.one<{ n: number }>(
+      "select count(*) as n from skill_feedback where workspace_owner_id = ? and author_id = ? and created_at > ?",
+      caller.workspace, caller.identity.ownerID, addMs(now, -60 * 60 * 1000),
+    )?.n ?? 0);
+    if (recent >= LIMITS.feedbackPerHour) {
+      c.audit({ action: "feedback.report", outcome: "denied", targetType: "skill", targetID: skill.id, targetName: skill.name, detail: "rate limited" });
+      throw new VaultError(`feedback limit reached (${LIMITS.feedbackPerHour} reports per hour); try again later`, 429);
+    }
+    const id = randomToken("fb_");
+    c.run(
+      `insert into skill_feedback (id, workspace_owner_id, skill_id, kind, body, status, author, author_id, api_key_id, skill_revision, created_at)
+       values (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)`,
+      id, caller.workspace, skill.id, kind, body, actorLabel(c, caller), caller.identity.ownerID, caller.key?.keyID ?? "", skill.updated_at, now,
+    );
+    c.audit({ action: "feedback.report", targetType: "skill", targetID: skill.id, targetName: skill.name, detail: `${id} ${kind}` });
+    return feedbackRows(c, caller.workspace, "f.id = ?", [id])[0];
+  } },
+
+  "feedback.list": { kind: "query", handler: async (c, args) => {
+    const caller = await callerAny(c, args);
+    const status = s(args.status).trim().toLowerCase() || "open";
+    if (status !== "all" && !(FEEDBACK_STATUSES as readonly string[]).includes(status)) throw new VaultError(`status must be one of ${[...FEEDBACK_STATUSES, "all"].join(", ")}`);
+    const selector = s(args.skill ?? args.skill_id).trim();
+    const where: string[] = [];
+    const bindings: unknown[] = [];
+    if (selector) {
+      where.push("f.skill_id = ?");
+      bindings.push(findSkillFor(c, caller, SCOPES.skillsRead, selector).id);
+    }
+    if (status !== "all") {
+      where.push("f.status = ?");
+      bindings.push(status);
+    }
+    return feedbackRows(c, caller.workspace, where.join(" and ") || "1 = 1", bindings)
+      .filter((row) => allows(caller.access, SCOPES.skillsRead, { id: row.skill_id, project_id: row.project_id }))
+      .map(({ project_id: _project, ...row }) => row);
+  } },
+
+  "feedback.resolve": { kind: "mutation", handler: async (c, args) => {
+    const caller = await callerAny(c, args);
+    const id = s(args.id).trim();
+    const row = id ? feedbackRows(c, caller.workspace, "f.id = ?", [id])[0] : undefined;
+    if (!row || !allows(caller.access, SCOPES.skillsRead, { id: row.skill_id, project_id: row.project_id })) {
+      throw new VaultError("feedback not found", 404);
+    }
+    if (!allows(caller.access, SCOPES.skillsWrite, { id: row.skill_id, project_id: row.project_id })) {
+      c.audit({ action: "feedback.resolve", outcome: "denied", targetType: "skill", targetID: row.skill_id, targetName: row.skill_name, detail: id });
+      throw deny("your role does not allow resolving feedback on this skill");
+    }
+    const status = s(args.status).trim().toLowerCase();
+    if (status !== "fixed" && status !== "dismissed") throw new VaultError("status must be fixed or dismissed");
+    const note = s(args.note).trim();
+    if ([...note].length > LIMITS.maxFeedbackNote) throw new VaultError(`the note is limited to ${LIMITS.maxFeedbackNote} characters`);
+    if (FEEDBACK_CONTROL.test(note)) throw new VaultError("the note contains control characters");
+    c.run(
+      "update skill_feedback set status = ?, resolved_at = ?, resolved_by = ?, note = ? where workspace_owner_id = ? and id = ?",
+      status, nowISO(), actorLabel(c, caller), note, caller.workspace, id,
+    );
+    c.audit({ action: "feedback.resolve", targetType: "skill", targetID: row.skill_id, targetName: row.skill_name, detail: `${id} ${status}` });
+    const { project_id: _project, ...updated } = feedbackRows(c, caller.workspace, "f.id = ?", [id])[0];
+    return updated;
+  } },
+
+  // Workspace settings (owner only).
+
+  "settings.get": { kind: "query", handler: async (c, args) => {
+    const identity = await verifySessionIdentity(c, args.sessionToken);
+    requireOwner(identity, "only the workspace owner can read workspace settings");
+    return { banned_terms: bannedTerms(c, identity.workspaceID) };
+  } },
+
+  "settings.save": { kind: "mutation", handler: async (c, args) => {
+    const identity = await verifySessionIdentity(c, args.sessionToken);
+    requireOwner(identity, "only the workspace owner can change workspace settings");
+    if (args.banned_terms !== undefined) {
+      if (!Array.isArray(args.banned_terms)) throw new VaultError("banned_terms must be a list of words or phrases");
+      const seen = new Set<string>();
+      const terms: string[] = [];
+      for (const raw of args.banned_terms) {
+        const term = s(raw).trim();
+        if (!term || seen.has(term.toLowerCase())) continue;
+        if ([...term].length > GATE.maxBannedTermChars || hasControl(term)) throw new VaultError(`each banned term must be at most ${GATE.maxBannedTermChars} characters`);
+        seen.add(term.toLowerCase());
+        terms.push(term);
+      }
+      if (terms.length > GATE.maxBannedTerms) throw new VaultError(`at most ${GATE.maxBannedTerms} banned terms`);
+      c.run(
+        `insert into skill_workspace_settings (workspace_owner_id, key, value, updated_at) values (?, 'banned_terms', ?, ?)
+         on conflict (workspace_owner_id, key) do update set value = excluded.value, updated_at = excluded.updated_at`,
+        identity.workspaceID, JSON.stringify(terms), nowISO(),
+      );
+      c.audit({ action: "settings.save", targetType: "settings", targetName: "banned_terms", detail: `${terms.length} terms` });
+    }
+    return { banned_terms: bannedTerms(c, identity.workspaceID) };
   } },
 };
 
