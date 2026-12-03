@@ -1,11 +1,10 @@
-export type AccessRole = {
-  id: string; name: string; description: string; scopes: string[];
-  all_skills: boolean; skill_ids: string[];
-  all_credentials: boolean; credential_ids: string[];
-  // Whole projects (including future items). Absent on backends without
-  // projects; Personal is never grantable.
-  project_ids?: string[];
-};
+import type { AccessRole as WorkerAccessRole } from "../../shared/vault-api.ts";
+
+// The Worker's role shape (shared/vault-api.ts). project_ids grants whole
+// projects, including future items; it is absent on the retired Gonvex
+// backend, and Personal is never grantable. The editor always sends it, since
+// access.saveRole keeps the existing project grants when it is missing.
+export type AccessRole = Omit<WorkerAccessRole, "project_ids"> & { project_ids?: string[] };
 export type AccessState = { role: AccessRole; roles: AccessRole[]; assignments: Record<string, string> };
 export const accessAPI = {
   snapshot: { kind: "action", path: "access.snapshot" },

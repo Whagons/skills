@@ -7,7 +7,7 @@ import { Dialog, Markdown, ProjectSelect, WordCountMeter } from "../components/c
 import { Tooltip, TooltipContent, TooltipTrigger } from "../components/ui/tooltip";
 import { useOptionalQuery } from "../hooks/useOptionalQuery";
 import { formatDate, timeAgo } from "../lib/format";
-import { feedbackAPI, projectsAPI, type Feedback } from "../lib/projects";
+import { feedbackAPI, projectsAPI, type Feedback, type FeedbackListStatus } from "../lib/projects";
 import type { SkillMeta, SkillRow } from "../lib/types";
 import { FeedbackPanel } from "./FeedbackPanel";
 
@@ -30,9 +30,10 @@ export function SkillDetail({ skill, row: selectedRow, onEdit, onBack }: { skill
   const selectedSkillApproved = selectedRow ? selectedRow.approved_at !== null : skill.approved;
   const project = skill.project_id ? projectByID.get(skill.project_id) : undefined;
   const canWrite = allowed("skills:write", skill.id, skill.project_id);
-  const openFeedback = useOptionalQuery<Feedback[]>(feedbackAPI.list, { sessionToken, skill: skill.id, status: "open" }, 30000);
-  const feedbackSupported = openFeedback.status !== "unsupported";
-  const openCount = skill.open_feedback ?? (Array.isArray(openFeedback.data) ? openFeedback.data.length : 0);
+  // One call for every status; the panel filters open, fixed and dismissed.
+  const feedback = useOptionalQuery<Feedback[]>(feedbackAPI.list, { sessionToken, skill: skill.id, status: "all" satisfies FeedbackListStatus }, 30000);
+  const feedbackSupported = feedback.status !== "unsupported";
+  const openCount = Array.isArray(feedback.data) ? feedback.data.filter((item) => item.status === "open").length : skill.open_feedback ?? 0;
 
   async function approve() {
     setBusy(true);
@@ -169,7 +170,7 @@ export function SkillDetail({ skill, row: selectedRow, onEdit, onBack }: { skill
           <pre className="sourceView">{selectedContent ?? "Loading…"}</pre>
         ) : null}
         {tab === "feedback" && feedbackSupported ? (
-          <FeedbackPanel skill={skill} canResolve={canWrite} openQuery={openFeedback} />
+          <FeedbackPanel skill={skill} canResolve={canWrite} query={feedback} />
         ) : null}
       </div>
 

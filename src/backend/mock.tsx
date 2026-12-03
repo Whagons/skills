@@ -6,6 +6,7 @@
 //   ?mock_user=owner|member|pending|signedout   who is signed in (default owner)
 //   ?mock_legacy=1                              backend without projects/feedback/settings
 import type { ReactNode } from "react";
+import { GATE, countWords, findBannedTerm, gatedText } from "../../shared/vault-api.ts";
 import { BackendProvider as VaultBackendProvider, VaultClient } from "./cloudflare";
 
 export { api, useConvex, useMutation, useSync } from "./cloudflare";
@@ -121,7 +122,7 @@ function roleAllows(role: Role, scope: string, id: string, projectID: string) {
 const isOwner = mockUser === "owner";
 const visibleSkills = () => isOwner ? skills : skills.filter((skill) => roleAllows(memberRole(), "skills:read", skill.id, skill.project_id));
 const visibleCredentials = () => isOwner ? credentials : credentials.filter((credential) => roleAllows(memberRole(), "credentials:read", credential.id, credential.project_id));
-const words = (text: string) => text.trim() ? text.trim().split(/\s+/).length : 0;
+const words = countWords;
 const openFeedback = (id: string) => feedback.filter((item) => item.skill_id === id && item.status === "open").length;
 
 function skillRow(skill: MockSkill) {
@@ -183,27 +184,38 @@ const handlers: Record<string, (args: Args) => unknown> = {
   "access.assignRole": (args) => { assignments[String(args.id)] = String(args.role_id); return { deleted: true }; },
   "skills.approve": (args) => { const skill = skills.find((item) => item.id === args.id) ?? fail("skill not found"); skill.approved_at = new Date().toISOString(); return skill; },
   "skills.delete": (args) => { skills.splice(skills.findIndex((item) => item.id === args.id), 1); return { deleted: true }; },
+  // Mirrors the Worker: project_id (or project name) places the skill and lets
+  // the owner move it; the publish gate runs for owners and members; resolves
+  // closes reports only on a live publish.
   "skills.save": (args) => {
     const content = String(args.content ?? "");
+    const summary = String(args.summary ?? "");
     const count = words(content);
-    const projectID = String(args.project_id ?? "p_whagons");
-    if (!legacy) {
-      if (count > 2000) fail(`skill is ${count} words; the limit is 2000. Split it into smaller skills.`);
-      if (String(args.summary ?? "").length > 300) fail("skill description exceeds 300 characters");
-      const personal = projects.find((project) => project.id === projectID)?.personal;
-      const hit = personal ? undefined : bannedTerms.find((term) => new RegExp(`\\b${term}\\b`, "i").test(content));
-      if (hit) fail(`skill contains the banned term "${hit}"; write "the Whagons developer" or "the operator" instead`);
-    }
     const existing = skills.find((item) => item.id === args.id || item.name === args.name);
+    const wanted = String(args.project_id ?? args.project ?? "");
+    const target = wanted ? projects.find((project) => project.id === wanted || project.name.toLowerCase() === wanted.toLowerCase()) ?? fail("project not found") : undefined;
+    if (existing && target && target.id !== existing.project_id && !isOwner) fail("only the workspace owner can move items between projects");
+    const projectID = target?.id ?? existing?.project_id ?? "p_whagons";
+    const warnings: string[] = [];
+    if (!legacy) {
+      if ([...summary.trim()].length > GATE.maxDescriptionChars) fail(`skill description is ${summary.trim().length} characters; the limit is ${GATE.maxDescriptionChars}`);
+      if (count > GATE.maxWords) fail(`skill body is ${count} words; the limit is ${GATE.maxWords}. Split it or move reference material out`);
+      if (count > GATE.warnWords) warnings.push(`skill body is ${count} words; keep skills under ${GATE.warnWords} words`);
+      const personal = projects.find((project) => project.id === projectID)?.personal;
+      const hit = personal ? "" : findBannedTerm(bannedTerms, gatedText({ name: String(args.name), summary, content }));
+      if (hit) fail(`skill contains the banned term "${hit}"; replace personal references with neutral wording such as "the Whagons developer" or "the operator"`);
+    }
     const stamp = new Date().toISOString();
     const skill: MockSkill = existing ?? { id: id("sk"), name: "", summary: "", content: "", created_at: stamp, updated_at: stamp, approved_at: null, project_id: projectID };
-    Object.assign(skill, { name: String(args.name), summary: String(args.summary ?? ""), content, updated_at: stamp, approved_at: isOwner ? stamp : null });
+    Object.assign(skill, { name: String(args.name), summary, content, updated_at: stamp, approved_at: isOwner ? stamp : null, project_id: projectID });
     if (!existing) skills.push(skill);
-    for (const fid of (args.resolves as string[] | undefined) ?? []) {
-      const item = feedback.find((row) => row.id === fid);
-      if (item) Object.assign(item, { status: "fixed", resolved_at: stamp, resolved_by: OWNER_EMAIL, note: "Fixed in publish" });
+    const resolves = (args.resolves as string[] | undefined) ?? [];
+    for (const fid of resolves) if (!feedback.some((row) => row.id === fid && row.skill_id === skill.id)) fail(`feedback ${fid} is not a report on this skill`);
+    if (resolves.length && !isOwner) warnings.push("feedback stays open until the workspace owner publishes this proposal");
+    for (const fid of isOwner ? resolves : []) {
+      Object.assign(feedback.find((row) => row.id === fid)!, { status: "fixed", resolved_at: stamp, resolved_by: OWNER_EMAIL, note: "fixed by publish" });
     }
-    return { id: skill.id, name: skill.name, approved: !!skill.approved_at, project_id: skill.project_id, ...(count > 1000 && !legacy ? { warning: `skill is ${count} words; keep skills under 1000.` } : {}) };
+    return { ...skillRow(skill), approved: !!skill.approved_at, warnings };
   },
   "apiKeys.create": (args) => {
     const record = { id: id("k"), owner_id: OWNER, created_by: OWNER, name: String(args.name), prefix: "skv_" + Math.random().toString(16).slice(2, 6), scopes: (args.scopes as string[]).join(","), created_at: new Date().toISOString(), expires_at: args.never_expires ? null : new Date(now + Number(args.expires_in_days) * 86400000).toISOString(), revoked_at: null };
@@ -215,8 +227,10 @@ const handlers: Record<string, (args: Args) => unknown> = {
   "credentials.save": (args) => {
     const existing = credentials.find((item) => item.id === args.id || item.name.toLowerCase() === String(args.name).toLowerCase());
     const stamp = new Date().toISOString();
-    const credential = existing ?? { id: id("cr"), name: "", summary: "", value: "", created_at: stamp, updated_at: stamp, project_id: "p_whagons" };
-    Object.assign(credential, { name: String(args.name), summary: String(args.summary ?? ""), value: String(args.value), updated_at: stamp });
+    const projectID = String(args.project_id ?? "") || existing?.project_id || "p_whagons";
+    if (existing && projectID !== existing.project_id && !isOwner) fail("only the workspace owner can move items between projects");
+    const credential = existing ?? { id: id("cr"), name: "", summary: "", value: "", created_at: stamp, updated_at: stamp, project_id: projectID };
+    Object.assign(credential, { name: String(args.name), summary: String(args.summary ?? ""), value: String(args.value), updated_at: stamp, project_id: projectID });
     if (!existing) credentials.push(credential);
     return credentialRow(credential);
   },
@@ -238,10 +252,10 @@ const handlers: Record<string, (args: Args) => unknown> = {
     return { ...project, skill_count: 0, credential_count: 0 };
   },
   "projects.delete": (args) => { projects.splice(projects.findIndex((item) => item.id === args.id), 1); return { deleted: true }; },
-  "skills.move": (args) => { const skill = skills.find((item) => item.id === args.id) ?? fail("skill not found"); skill.project_id = String(args.project_id); return { deleted: true }; },
-  "credentials.move": (args) => { const credential = credentials.find((item) => item.id === args.id) ?? fail("credential not found"); credential.project_id = String(args.project_id); return { deleted: true }; },
+  "skills.move": (args) => { const skill = skills.find((item) => item.id === args.id) ?? fail("skill not found"); skill.project_id = String(args.project_id); return skillRow(skill); },
+  "credentials.move": (args) => { const credential = credentials.find((item) => item.id === args.id) ?? fail("credential not found"); credential.project_id = String(args.project_id); return credentialRow(credential); },
   "feedback.list": (args) => feedback
-    .filter((item) => (!args.skill || item.skill_id === args.skill) && item.status === String(args.status ?? "open"))
+    .filter((item) => (!args.skill || item.skill_id === args.skill) && (args.status === "all" || item.status === String(args.status || "open")))
     .map((item) => ({ ...item, skill_name: skills.find((skill) => skill.id === item.skill_id)?.name ?? "" })),
   "feedback.resolve": (args) => {
     const item = feedback.find((row) => row.id === args.id) ?? fail("feedback not found");

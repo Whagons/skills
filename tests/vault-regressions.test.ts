@@ -41,7 +41,7 @@ test("credential rows support ID-based editing and protected reveal or copy", as
 
   assert.match(app, /getCredential\(\{ sessionToken, id: credential\.id, name: "" \}\)/);
   assert.match(app, /setCredentialDraft\(\{\s*id: credential\.id,/);
-  assert.match(app, /saveCredential\(\{ sessionToken, \.\.\.credentialDraft \}\)/);
+  assert.match(app, /saveCredential\(\{ sessionToken, \.\.\.credentialDraft[ ,}]/);
   assert.match(app, /Copy value/);
   assert.match(app, /Hide value|Show value/);
 });

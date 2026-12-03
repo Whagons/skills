@@ -4,19 +4,19 @@ import { useMutation } from "@backend";
 import { useVault } from "../app/context";
 import { Button } from "../components/ui/button";
 import { EmptyState } from "../components/common";
-import { useOptionalQuery, type OptionalQuery } from "../hooks/useOptionalQuery";
+import type { OptionalQuery } from "../hooks/useOptionalQuery";
 import { formatDate, timeAgo } from "../lib/format";
 import { feedbackAPI, feedbackKindLabel, type Feedback, type FeedbackStatus } from "../lib/projects";
 import type { SkillMeta } from "../lib/types";
 
 // Agents report wrong, outdated or unclear skills with
-// `whagons-dev skills report`; editors resolve each report here.
-export function FeedbackPanel({ skill, canResolve, openQuery }: { skill: SkillMeta; canResolve: boolean; openQuery: OptionalQuery<Feedback[]> }) {
-  const { sessionToken } = useVault();
+// `whagons-dev skills report`; editors resolve each report here. `query` is
+// the skill's feedback.list with status "all"; the tabs filter it locally.
+export function FeedbackPanel({ skill, canResolve, query }: { skill: SkillMeta; canResolve: boolean; query: OptionalQuery<Feedback[]> }) {
   const [status, setStatus] = useState<FeedbackStatus>("open");
-  const resolvedQuery = useOptionalQuery<Feedback[]>(feedbackAPI.list, status === "open" ? "skip" : { sessionToken, skill: skill.id, status }, 0);
-  const query = status === "open" ? openQuery : resolvedQuery;
-  const rows = Array.isArray(query.data) ? query.data.filter((item) => item.status === status || !item.status) : [];
+  const all = Array.isArray(query.data) ? query.data : [];
+  const rows = all.filter((item) => item.status === status);
+  const openCount = all.filter((item) => item.status === "open").length;
 
   return (
     <div className="feedbackPanel">
@@ -25,7 +25,7 @@ export function FeedbackPanel({ skill, canResolve, openQuery }: { skill: SkillMe
           {(["open", "fixed", "dismissed"] as const).map((value) => (
             <button key={value} type="button" role="tab" aria-selected={status === value} onClick={() => setStatus(value)}>
               {value === "open" ? "Open" : value === "fixed" ? "Fixed" : "Dismissed"}
-              {value === "open" && Array.isArray(openQuery.data) && openQuery.data.length ? <span className="segmentedCount">{openQuery.data.length}</span> : null}
+              {value === "open" && openCount ? <span className="segmentedCount">{openCount}</span> : null}
             </button>
           ))}
         </div>
@@ -39,7 +39,7 @@ export function FeedbackPanel({ skill, canResolve, openQuery }: { skill: SkillMe
         </EmptyState>
       ) : null}
       <ol className="feedbackList">
-        {rows.map((item) => <FeedbackItem key={item.id} item={item} skill={skill} canResolve={canResolve} onResolved={() => { openQuery.reload(); resolvedQuery.reload(); }} />)}
+        {rows.map((item) => <FeedbackItem key={item.id} item={item} skill={skill} canResolve={canResolve} onResolved={query.reload} />)}
       </ol>
     </div>
   );

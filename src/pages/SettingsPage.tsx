@@ -8,8 +8,9 @@ import { useOptionalQuery } from "../hooks/useOptionalQuery";
 import { descriptionLimit, normalizeTerms, projectsAPI, settingsAPI, wordLimits, type Project, type WorkspaceSettings } from "../lib/projects";
 
 export function SettingsPage() {
-  const { sessionToken, projects } = useVault();
-  const settings = useOptionalQuery<WorkspaceSettings>(settingsAPI.get, { sessionToken }, 0);
+  const { sessionToken, projects, isWorkspaceOwner } = useVault();
+  // settings.get is owner-only on the Worker; the tab is owner-only too.
+  const settings = useOptionalQuery<WorkspaceSettings>(settingsAPI.get, isWorkspaceOwner ? { sessionToken } : "skip", 0);
   const nothing = !projects && settings.status === "unsupported";
 
   return (

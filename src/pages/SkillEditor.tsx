@@ -7,8 +7,8 @@ import { Field, Markdown, ProjectSelect, WordCountMeter } from "../components/co
 import { useOptionalQuery } from "../hooks/useOptionalQuery";
 import { errorMessage } from "../lib/format";
 import {
-  countWords, descriptionLimit, feedbackAPI, feedbackKindLabel, projectsAPI, settingsAPI, wordCountLevel, wordLimits,
-  type Feedback, type WorkspaceSettings,
+  countWords, descriptionLimit, feedbackAPI, feedbackKindLabel, findBannedTerms, frontmatterDescription, gatedText, settingsAPI,
+  wordCountLevel, wordLimits, type Feedback, type WorkspaceSettings,
 } from "../lib/projects";
 import type { SavedSkill, SkillMeta } from "../lib/types";
 import { isInvalidSessionError } from "../app/session";
@@ -25,13 +25,6 @@ description: One sentence that tells an agent when to use this skill.
 ## Steps
 `;
 
-function bannedTermsIn(text: string, terms: string[]) {
-  return terms.filter((term) => {
-    const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    return new RegExp(`(^|[^\\p{L}\\p{N}_])${escaped}($|[^\\p{L}\\p{N}_])`, "iu").test(text);
-  });
-}
-
 export function SkillEditor({ skill, content, defaultProjectID, onCancel, onSaved }: {
   skill: SkillMeta | null;
   content: string;
@@ -41,7 +34,6 @@ export function SkillEditor({ skill, content, defaultProjectID, onCancel, onSave
 }) {
   const { sessionToken, isWorkspaceOwner, projects, projectByID, notify, reloadProjects, reloadAccess } = useVault();
   const saveSkill = useMutation(api.skills.save);
-  const moveSkill = useMutation(projectsAPI.moveSkill);
   const [name, setName] = useState(skill?.name ?? "");
   const [summary, setSummary] = useState(skill?.summary ?? "");
   const [body, setBody] = useState(skill ? content : template);
@@ -53,15 +45,18 @@ export function SkillEditor({ skill, content, defaultProjectID, onCancel, onSave
 
   const openFeedback = useOptionalQuery<Feedback[]>(feedbackAPI.list, skill ? { sessionToken, skill: skill.id, status: "open" } : "skip", 0);
   const settings = useOptionalQuery<WorkspaceSettings>(settingsAPI.get, isWorkspaceOwner ? { sessionToken } : "skip", 0);
+  // Same rules as the Worker's publish gate (shared/vault-api.ts); the server
+  // still decides, and its error is shown below the checks.
   const words = countWords(body);
   const level = wordCountLevel(words);
   const project = projectByID.get(projectID);
   const banned = useMemo(() => {
     if (project?.personal) return [];
     const terms = settings.data?.banned_terms ?? [];
-    return terms.length ? bannedTermsIn(`${name}\n${summary}\n${body}`, terms) : [];
+    return terms.length ? findBannedTerms(terms, gatedText({ name, summary, content: body })) : [];
   }, [project?.personal, settings.data, name, summary, body]);
-  const summaryTooLong = summary.length > descriptionLimit;
+  const descriptionLength = Math.max([...summary.trim()].length, [...frontmatterDescription(body)].length);
+  const summaryTooLong = descriptionLength > descriptionLimit;
   const blocked = level === "fail" || summaryTooLong || !name.trim() || !body.trim();
 
   async function submit(event: FormEvent) {
@@ -70,6 +65,8 @@ export function SkillEditor({ skill, content, defaultProjectID, onCancel, onSave
     setBusy(true);
     setError("");
     try {
+      // project_id places a new skill and, for the owner, moves an existing
+      // one in the same write; the Worker refuses moves by members.
       const saved = await saveSkill({
         sessionToken,
         ...(skill ? { id: skill.id } : {}),
@@ -78,13 +75,10 @@ export function SkillEditor({ skill, content, defaultProjectID, onCancel, onSave
         content: body,
         ...(projects && projectID ? { project_id: projectID } : {}),
         ...(resolves.length ? { resolves } : {}),
-      }) as SavedSkill & { project_id?: string };
-      if (projects && isWorkspaceOwner && projectID && saved?.id && (saved.project_id ?? skill?.project_id ?? "") !== projectID) {
-        await moveSkill({ sessionToken, id: saved.id, project_id: projectID });
-      }
+      }) as SavedSkill;
       reloadProjects();
       reloadAccess();
-      const warnings = [saved?.warning, ...(saved?.warnings ?? [])].filter(Boolean) as string[];
+      const warnings = saved?.warnings ?? [];
       notify(warnings.length ? `Saved with a warning: ${warnings.join(" ")}` : saved?.approved === false ? "Submitted for review" : skill ? "Published changes" : "Published skill");
       onSaved(saved?.id ?? skill?.id ?? "");
     } catch (failure) {
@@ -124,7 +118,7 @@ export function SkillEditor({ skill, content, defaultProjectID, onCancel, onSave
               ) : null}
             </div>
             <Field
-              label={<>Description <span className={summaryTooLong ? "counter counterBad" : "counter"}>{summary.length}/{descriptionLimit}</span></>}
+              label={<>Description <span className={summaryTooLong ? "counter counterBad" : "counter"}>{[...summary.trim()].length}/{descriptionLimit}</span></>}
               hint="Agents read this to decide when to load the skill."
             >
               <textarea className="ui-input ui-textarea" rows={2} value={summary} onChange={(event) => setSummary(event.target.value)} placeholder="Use when…" />
@@ -159,7 +153,7 @@ export function SkillEditor({ skill, content, defaultProjectID, onCancel, onSave
                     ? `${words.toLocaleString()} words. Over ${wordLimits.warn.toLocaleString()} publishes with a warning.`
                     : `${words.toLocaleString()} words, within ${wordLimits.warn.toLocaleString()}.`}
               </Check>
-              <Check ok={!summaryTooLong}>{summaryTooLong ? `Description is ${summary.length} characters; the limit is ${descriptionLimit}.` : "Description within 300 characters."}</Check>
+              <Check ok={!summaryTooLong}>{summaryTooLong ? `Description is ${descriptionLength} characters; the limit is ${descriptionLimit}.` : `Description within ${descriptionLimit} characters.`}</Check>
               {settings.status === "ready" ? (
                 <Check ok={banned.length === 0}>
                   {project?.personal

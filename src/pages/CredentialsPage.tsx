@@ -6,7 +6,7 @@ import { Button } from "../components/ui/button";
 import { Dialog, EmptyState, Field, PageHeader, ProjectSelect } from "../components/common";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../components/ui/tooltip";
 import { formatCredentialValue, formatDate, shellQuote, timeAgo } from "../lib/format";
-import { projectsAPI } from "../lib/projects";
+import { creatableProjects, defaultCreateProject } from "../lib/projects";
 import type { Credential, CredentialDraft, CredentialMeta } from "../lib/types";
 
 const emptyCredentialDraft: CredentialDraft = { id: "", name: "", summary: "", value: "" };
@@ -17,7 +17,6 @@ export function CredentialsPage() {
   const getCredential = useMutation(api.credentials.get);
   const saveCredential = useMutation(api.credentials.save);
   const deleteCredential = useMutation(api.credentials.delete);
-  const moveCredential = useMutation(projectsAPI.moveCredential);
   const [query, setQuery] = useState("");
   const [credentialDraft, setCredentialDraft] = useState<CredentialDraft>(emptyCredentialDraft);
   const [draftProject, setDraftProject] = useState("");
@@ -40,11 +39,12 @@ export function CredentialsPage() {
       return !needle || `${credential.name} ${credential.summary}`.toLowerCase().includes(needle);
     });
   }, [credentials, projectFilter, query]);
-  const canCreate = isWorkspaceOwner || allowed("credentials:write");
+  const creatable = projects ? creatableProjects(projects, isWorkspaceOwner, (id) => allowed("credentials:write", "", id)) : [];
+  const canCreate = isWorkspaceOwner || (projects ? creatable.length > 0 : allowed("credentials:write"));
 
   function openNew() {
     setCredentialDraft(emptyCredentialDraft);
-    setDraftProject(projectFilter || projects?.find((item) => !item.personal)?.id || "");
+    setDraftProject(defaultCreateProject(creatable, projectFilter));
     setEditorOpen(true);
   }
 
@@ -58,13 +58,10 @@ export function CredentialsPage() {
     setCredentialSaving(true);
     try {
       const ok = await runGuarded(async () => {
-        const saved = await saveCredential({ sessionToken, ...credentialDraft }) as CredentialMeta;
-        const id = saved?.id || credentialDraft.id;
-        const current = saved?.project_id ?? credentials.find((item) => item.id === id)?.project_id ?? "";
-        if (projects && isWorkspaceOwner && draftProject && id && current !== draftProject) {
-          await moveCredential({ sessionToken, id, project_id: draftProject });
-          reloadProjects();
-        }
+        // project_id places a new credential and, for the owner, moves an
+        // existing one in the same write.
+        await saveCredential({ sessionToken, ...credentialDraft, ...(projects && draftProject ? { project_id: draftProject } : {}) });
+        reloadProjects();
         setCredentialSecrets((current) => {
           if (!credentialDraft.id) return current;
           const next = { ...current };
@@ -248,7 +245,7 @@ export function CredentialsPage() {
           </Field>
           <div className="formActions">
             <Button type="button" variant="ghost" onClick={() => { setEditorOpen(false); setCredentialDraft(emptyCredentialDraft); }}>Cancel</Button>
-            <Button type="submit" variant="accent" disabled={credentialSaving || !allowed("credentials:write", credentialDraft.id)}>
+            <Button type="submit" variant="accent" disabled={credentialSaving || !allowed("credentials:write", credentialDraft.id, draftProject)}>
               {credentialSaving ? "Saving…" : credentialDraft.id ? "Update credential" : "Store credential"}
             </Button>
           </div>

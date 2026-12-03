@@ -3,6 +3,12 @@
 // Fields marked optional are added by newer backends (projects, feedback,
 // publish gate) and may be missing on older ones.
 
+import type {
+  CredentialSyncRow, CredentialMeta as WorkerCredentialMeta, SavedSkill as WorkerSavedSkill, SkillSyncRow,
+} from "../../shared/vault-api.ts";
+
+// What the UI renders for a skill. open_feedback is null when the backend
+// does not count feedback (the retired Gonvex backend).
 export type SkillMeta = {
   id: string;
   name: string;
@@ -15,20 +21,11 @@ export type SkillMeta = {
   open_feedback: number | null;
 };
 
-export type SkillRow = {
-  id: string;
-  owner_id: string;
-  name: string;
-  summary: string;
-  content: string;
-  created_at: string;
-  updated_at: string;
-  approved_at: string | null;
-  approved_by: string;
-  project_id?: string;
-  word_count?: number;
-  open_feedback?: number;
-};
+// skills.sync (owner) and access.snapshot (member) rows, as defined by the
+// Worker in shared/vault-api.ts. The project fields are optional only because
+// the default (Gonvex) build still compiles against this type.
+type ProjectFields = "project_id" | "word_count" | "open_feedback";
+export type SkillRow = Omit<SkillSyncRow, ProjectFields> & Partial<Pick<SkillSyncRow, ProjectFields>>;
 
 export type APIKeyRecord = {
   can_revoke?: boolean;
@@ -64,18 +61,11 @@ export type LoginResult = {
   pending_only: boolean;
 };
 
-export type CredentialMeta = {
-  id: string;
-  name: string;
-  summary: string;
-  created_at: string;
-  updated_at: string;
-  project_id?: string;
-};
+export type CredentialMeta = Omit<WorkerCredentialMeta, "project_id"> & { project_id?: string };
 
 export type Credential = CredentialMeta & { value: string };
 
-export type CredentialRow = CredentialMeta & { owner_id: string };
+export type CredentialRow = Omit<CredentialSyncRow, "project_id"> & { project_id?: string };
 
 export type CredentialDraft = {
   id: string;
@@ -148,11 +138,5 @@ export type IdentityLoad = {
 
 export type MemberVault = { skills: SkillRow[]; credentials: CredentialRow[]; keys: APIKeyRecord[] };
 
-// skills.save result. The publish gate may attach a size warning.
-export type SavedSkill = {
-  id: string;
-  name: string;
-  approved?: boolean;
-  warning?: string;
-  warnings?: string[];
-};
+// skills.save result: the publish gate's size warnings arrive in warnings[].
+export type SavedSkill = WorkerSavedSkill;

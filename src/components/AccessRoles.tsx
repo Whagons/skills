@@ -69,7 +69,7 @@ function ResourcePicker({ kind, resources, role, projectNames, onChange }: {
               );
             }) : <p className="mutedText">{resources.length ? "No matching items." : `No ${kind} to grant yet.`}</p>}
           </div>
-          <p className="fieldHint">{selected.length} individually selected.{write ? " Members can edit or delete granted items. Creating items requires All access." : ""}</p>
+          <p className="fieldHint">{selected.length} individually selected.{write ? " Members can edit or delete granted items, and create items in granted projects. Creating elsewhere requires All access." : ""}</p>
         </> : <p className="fieldHint">{write ? `Members can create, edit and delete ${kind}.` : `Members can read all ${kind}.`}</p>}
         {kind === "credentials" ? <p className="fieldHint warnHint">Read access lets members reveal and copy secret values.</p> : null}
       </> : <p className="fieldHint">Hidden from members with this role.</p>}

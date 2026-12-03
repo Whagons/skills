@@ -4,7 +4,7 @@ import { useVault } from "../app/context";
 import { Button } from "../components/ui/button";
 import { EmptyState, Kbd } from "../components/common";
 import { timeAgo } from "../lib/format";
-import { wordCountLevel } from "../lib/projects";
+import { creatableProjects, defaultCreateProject, wordCountLevel } from "../lib/projects";
 import { cn } from "../lib/utils";
 import { SkillDetail } from "./SkillDetail";
 import { SkillEditor } from "./SkillEditor";
@@ -43,7 +43,8 @@ export function SkillsPage() {
   const selectedSkill = inProject.find((skill) => skill.id === selectedSkillID) ?? filteredSkills[0] ?? null;
   const selectedRow = selectedSkill ? skillRows.find((row) => row.id === selectedSkill.id) ?? null : null;
   const project = projectFilter ? projectByID.get(projectFilter) : undefined;
-  const canCreate = isWorkspaceOwner || allowed("skills:write");
+  const creatable = projects ? creatableProjects(projects, isWorkspaceOwner, (id) => allowed("skills:write", "", id)) : [];
+  const canCreate = isWorkspaceOwner || (projects ? creatable.length > 0 : allowed("skills:write"));
 
   // Only fill an empty selection: a just-published skill may not be in the
   // list until the next refresh, and must stay selected meanwhile.
@@ -82,7 +83,7 @@ export function SkillsPage() {
       <SkillEditor
         skill={mode === "edit" ? selectedSkill : null}
         content={mode === "edit" ? selectedRow?.content ?? "" : ""}
-        defaultProjectID={projectFilter || projects?.find((item) => !item.personal)?.id || ""}
+        defaultProjectID={defaultCreateProject(creatable, projectFilter)}
         onCancel={() => setMode("view")}
         onSaved={(id) => { setMode("view"); if (id) selectSkill(id); setMobileDetail(true); }}
       />

@@ -3,35 +3,14 @@
 // may deploy before or after the backend functions exist, so every caller
 // treats "unknown function" as "feature not available" instead of an error.
 
-export type Project = {
-  id: string;
-  name: string;
-  personal: boolean;
-  skill_count: number;
-  credential_count: number;
-};
+import { GATE, type FeedbackKind, type Project } from "../../shared/vault-api.ts";
 
-export type FeedbackKind = "wrong" | "outdated" | "unclear" | "other";
-export type FeedbackStatus = "open" | "fixed" | "dismissed";
-
-export type Feedback = {
-  id: string;
-  skill_id: string;
-  skill_name: string;
-  kind: FeedbackKind;
-  body: string;
-  status: FeedbackStatus;
-  author: string;
-  skill_revision: string;
-  created_at: string;
-  resolved_at: string | null;
-  resolved_by: string | null;
-  note: string;
-};
-
-export type WorkspaceSettings = {
-  banned_terms: string[];
-};
+// Record shapes and the publish-gate rules come from shared/vault-api.ts, the
+// same module the Worker enforces them with.
+export {
+  countWords, findBannedTerms, frontmatterDescription, gatedText,
+  type Feedback, type FeedbackKind, type FeedbackListStatus, type FeedbackStatus, type Project, type WorkspaceSettings,
+} from "../../shared/vault-api.ts";
 
 export const projectsAPI = {
   list: { kind: "query", path: "projects.list" },
@@ -66,8 +45,8 @@ export function isUnknownFunctionError(error: unknown): boolean {
   return /unknown function|function not found|no such function|unknown (?:query|mutation|action)|not registered/i.test(message);
 }
 
-export const wordLimits = { warn: 1000, fail: 2000 } as const;
-export const descriptionLimit = 300;
+export const wordLimits = { warn: GATE.warnWords, fail: GATE.maxWords } as const;
+export const descriptionLimit = GATE.maxDescriptionChars;
 
 export type SizeLevel = "ok" | "warn" | "fail";
 
@@ -77,15 +56,23 @@ export function wordCountLevel(words: number): SizeLevel {
   return "ok";
 }
 
-export function countWords(value: string) {
-  const trimmed = value.trim();
-  return trimmed ? trimmed.split(/\s+/).length : 0;
-}
-
 // Owner sees Personal; members never receive it from the server, and the UI
 // never offers it as a role grant.
 export function grantableProjects(projects: Project[]): Project[] {
   return projects.filter((project) => !project.personal);
+}
+
+// Projects a caller may create items in, as the Worker decides it
+// (allowsCreate): the owner anywhere; members in shared projects their role
+// can write, through All access or a project grant. `canWrite` is the UI's
+// allowed(scope, "", projectID).
+export function creatableProjects(projects: Project[], owner: boolean, canWrite: (projectID: string) => boolean): Project[] {
+  return projects.filter((project) => owner || (!project.personal && canWrite(project.id)));
+}
+
+export function defaultCreateProject(creatable: Project[], filter: string): string {
+  if (filter && creatable.some((project) => project.id === filter)) return filter;
+  return creatable.find((project) => !project.personal)?.id ?? creatable[0]?.id ?? "";
 }
 
 export function sortProjects(projects: Project[]): Project[] {
