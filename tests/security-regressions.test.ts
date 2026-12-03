@@ -1,20 +1,21 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { uiSource } from "./helpers/ui-source.ts";
 
 async function source(path: string) {
   return readFile(new URL(`../${path}`, import.meta.url), "utf8");
 }
 
 test("CLI authorization never puts an API key in a callback URL", async () => {
-  const app = await source("src/App.tsx");
+  const app = await uiSource();
   const cli = await source("cli/cmd/whagons-dev/main.go");
   assert.doesNotMatch(app, /callback\.searchParams\.set\(key, value\)/);
   assert.doesNotMatch(cli, /r\.URL\.Query\(\)\.Get\("api_key"\)/);
 });
 
 test("browser-authorized CLI keys are scoped and expire after one year", async () => {
-  const app = await source("src/App.tsx");
+  const app = await uiSource();
   const backend = await source("gonvex/skills.go");
 
   assert.match(app, /const cliAPIKeyLifetimeDays = 365/);
@@ -23,7 +24,7 @@ test("browser-authorized CLI keys are scoped and expire after one year", async (
 });
 
 test("copied setup text never embeds the live API key", async () => {
-  const app = await source("src/App.tsx");
+  const app = await uiSource();
   assert.doesNotMatch(app, /printf '%s' '\$\{apiKey\}'/);
   assert.doesNotMatch(app, /export WHAGONS_DEV_API_KEY=\$\{apiKey\}/);
   assert.doesNotMatch(app, /agentExample\(apiKey\)/);
@@ -40,7 +41,7 @@ test("member removal revokes keys created by that member", async () => {
 });
 
 test("workspace invitations require explicit acceptance", async () => {
-  const app = await source("src/App.tsx");
+  const app = await uiSource();
   const backend = await source("gonvex/skills.go");
   assert.match(backend, /team\.invitations\.accept/);
   assert.match(backend, /pending_only/);
@@ -48,7 +49,7 @@ test("workspace invitations require explicit acceptance", async () => {
 });
 
 test("workspace owners can distinguish and cancel pending invitations", async () => {
-  const app = await source("src/App.tsx");
+  const app = await uiSource();
   const backend = await source("gonvex/skills.go");
 
   assert.match(backend, /Status\s+string\s+`json:"status"`/);

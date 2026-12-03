@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { uiSource } from "./helpers/ui-source.ts";
 import { dedupeCredentials } from "../src/lib/credentials.ts";
 import { invitationInstructions } from "../src/lib/invitations.ts";
 import { readVaultTab, vaultURLForTab, vaultURLWithoutCLIAuth } from "../src/lib/vault-state.ts";
@@ -10,7 +11,7 @@ async function source(path: string) {
 }
 
 test("the selected vault tab is restored from and written to the URL", async () => {
-  const app = await source("src/App.tsx");
+  const app = await uiSource();
   assert.match(app, /readVaultTab\(window\.location\.href\)/);
   assert.match(app, /window\.addEventListener\("popstate"/);
   assert.match(app, /vaultURLForTab\(window\.location\.href, tab\)/);
@@ -36,7 +37,7 @@ test("credential saves replace a matching workspace name instead of allocating a
 });
 
 test("credential rows support ID-based editing and protected reveal or copy", async () => {
-  const app = await source("src/App.tsx");
+  const app = await uiSource();
 
   assert.match(app, /getCredential\(\{ sessionToken, id: credential\.id, name: "" \}\)/);
   assert.match(app, /setCredentialDraft\(\{\s*id: credential\.id,/);
@@ -46,7 +47,7 @@ test("credential rows support ID-based editing and protected reveal or copy", as
 });
 
 test("credential rows keep identity, revealed values, and actions in readable full-width regions", async () => {
-  const app = await source("src/App.tsx");
+  const app = await uiSource();
   const styles = await source("src/styles.css");
 
   assert.match(app, /className="keyRow credentialRow"/);
@@ -66,7 +67,7 @@ test("credential encryption reads the Gonvex project environment from the reques
 });
 
 test("pending invitations distinguish loading and query failures from an empty result", async () => {
-  const app = await source("src/App.tsx");
+  const app = await uiSource();
 
   assert.doesNotMatch(
     app,
@@ -87,7 +88,7 @@ test("invite instructions name the exact Google account and acceptance steps", (
 });
 
 test("workspace API keys can explicitly opt out of expiration", async () => {
-  const app = await source("src/App.tsx");
+  const app = await uiSource();
   const backend = await source("gonvex/skills.go");
   const schema = await source("gonvex/schema.go");
 
@@ -99,7 +100,7 @@ test("workspace API keys can explicitly opt out of expiration", async () => {
 });
 
 test("the credential vault collapses legacy duplicate metadata before rendering", async () => {
-  const app = await source("src/App.tsx");
+  const app = await uiSource();
   assert.match(app, /dedupeCredentials\(credentialRecords\)/);
 
   const credentials = dedupeCredentials([
@@ -111,7 +112,7 @@ test("the credential vault collapses legacy duplicate metadata before rendering"
 });
 
 test("skill content renders from the durable sync collection, not a cached detail query", async () => {
-  const app = await source("src/App.tsx");
+  const app = await uiSource();
   assert.match(app, /useSync<SkillRow>\(api\.skills\.sync/);
   assert.match(app, /selectedRow\?\.content \?\? null/);
   assert.match(app, /approved_at !== null/);

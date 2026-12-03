@@ -2,6 +2,9 @@ export type AccessRole = {
   id: string; name: string; description: string; scopes: string[];
   all_skills: boolean; skill_ids: string[];
   all_credentials: boolean; credential_ids: string[];
+  // Whole projects (including future items). Absent on backends without
+  // projects; Personal is never grantable.
+  project_ids?: string[];
 };
 export type AccessState = { role: AccessRole; roles: AccessRole[]; assignments: Record<string, string> };
 export const accessAPI = {
@@ -12,18 +15,22 @@ export const accessAPI = {
   deleteRole: { kind: "mutation", path: "access.deleteRole" },
   assignRole: { kind: "mutation", path: "access.assignRole" },
 } as const;
-export function canAccess(role: AccessRole | undefined, scope: string, id = "") {
+export function canAccess(role: AccessRole | undefined, scope: string, id = "", projectID = "") {
   if (!role?.scopes?.includes(scope)) return false;
-  if (scope.startsWith("skills:")) return role.all_skills || role.skill_ids?.includes(id);
-  if (scope.startsWith("credentials:")) return role.all_credentials || role.credential_ids?.includes(id);
+  const viaProject = !!projectID && (role.project_ids ?? []).includes(projectID);
+  if (scope.startsWith("skills:")) return role.all_skills || role.skill_ids?.includes(id) || viaProject;
+  if (scope.startsWith("credentials:")) return role.all_credentials || role.credential_ids?.includes(id) || viaProject;
   return true;
 }
 export function newRole(): AccessRole {
-  return { id: "", name: "", description: "", scopes: ["skills:read"], all_skills: false, skill_ids: [], all_credentials: false, credential_ids: [] };
+  return { id: "", name: "", description: "", scopes: ["skills:read"], all_skills: false, skill_ids: [], all_credentials: false, credential_ids: [], project_ids: [] };
 }
 export function resourceSummary(role: AccessRole, kind: "skills" | "credentials") {
   if (!role.scopes?.includes(`${kind}:read`)) return `No ${kind}`;
   const count = (kind === "skills" ? role.skill_ids : role.credential_ids)?.length ?? 0;
   const all = kind === "skills" ? role.all_skills : role.all_credentials;
-  return `${all ? "All" : count} ${!all && count === 1 ? kind.slice(0, -1) : kind}${role.scopes.includes(`${kind}:write`) ? " · can edit" : " · read only"}`;
+  const projects = all ? 0 : role.project_ids?.length ?? 0;
+  const items = `${all ? "All" : count} ${!all && count === 1 ? kind.slice(0, -1) : kind}`;
+  const scope = projects ? `${projects} ${projects === 1 ? "project" : "projects"}${count ? ` + ${items}` : ""}` : items;
+  return `${scope}${role.scopes.includes(`${kind}:write`) ? " · can edit" : " · read only"}`;
 }
