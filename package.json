@@ -7,6 +7,7 @@
   "scripts": {
     "dev": "gonvex dev -- vite",
     "vite": "vite",
+    "dev:mock": "vite --mode mock",
     "gonvex:dev": "gonvex dev",
     "gonvex:once": "gonvex dev --once",
     "gonvex:deploy": "gonvex dev --once",

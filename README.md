@@ -100,6 +100,12 @@ npm run gonvex:once   # sync gonvex/*.go and schema metadata to the runtime
 npm run dev
 ```
 
+Render the UI without a backend or Google sign-in (dev only, synthetic data; add `?mock_user=member|pending|signedout` or `?mock_legacy=1` to the URL):
+
+```bash
+npm run dev:mock
+```
+
 Run on a specific local port:
 
 ```bash

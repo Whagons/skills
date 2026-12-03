@@ -15,9 +15,10 @@
     "moduleResolution": "Bundler",
     "resolveJsonModule": true,
     "isolatedModules": true,
+    "allowImportingTsExtensions": true,
     "noEmit": true,
     "jsx": "react-jsx",
     "paths": { "@backend": ["./src/backend/gonvex.tsx"] }
   },
-  "include": ["src", "gonvex/_generated"]
+  "include": ["src", "shared", "gonvex/_generated"]
 }

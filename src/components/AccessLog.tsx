@@ -2,10 +2,11 @@
 // denied), filterable by person, API key and secret. Values never appear here;
 // the vault only records which secret was requested.
 import { useEffect, useState } from "react";
-import { RefreshCw } from "lucide-react";
+import { History, RefreshCw } from "lucide-react";
 import { useConvex } from "@backend";
 import { Button } from "./ui/button";
-import { Card, CardContent } from "./ui/card";
+import { EmptyState, PageHeader } from "./common";
+import { timeAgo } from "../lib/format";
 
 const credentialReads = { kind: "query", path: "audit.credentialReads" } as const;
 
@@ -49,63 +50,56 @@ export function AccessLog({ sessionToken, people, keys, secrets }: {
 
   const filtered = person || key || secret;
   return (
-    <>
-      <header className="mainHeader">
-        <div className="headerCopy">
-          <p className="eyebrow"><span>Workspace</span> / Access log</p>
-          <h2>Credential reads</h2>
-          <p className="summaryLine">Every time a person or API key asked for a secret's value, newest first. Values are never logged.</p>
+    <div className="page">
+      <PageHeader
+        title="Access log"
+        description="Every time a person or API key asked for a secret's value, newest first. Values are never logged."
+        actions={<Button type="button" variant="outline" size="sm" onClick={() => setReload((value) => value + 1)}><RefreshCw size={14} /> Refresh</Button>}
+      />
+      <div className="tableToolbar accessLogFilters" role="group" aria-label="Filter credential reads">
+        <label className="inlineSelect"><span>Person</span>
+          <select className="ui-select" value={person} onChange={(event) => setPerson(event.target.value)}>
+            <option value="">Everyone</option>
+            {people.map((email) => <option key={email} value={email}>{email}</option>)}
+          </select>
+        </label>
+        <label className="inlineSelect"><span>API key</span>
+          <select className="ui-select" value={key} onChange={(event) => setKey(event.target.value)}>
+            <option value="">Any key or browser</option>
+            {keys.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+          </select>
+        </label>
+        <label className="inlineSelect"><span>Secret</span>
+          <select className="ui-select" value={secret} onChange={(event) => setSecret(event.target.value)}>
+            <option value="">All secrets</option>
+            {secrets.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+          </select>
+        </label>
+      </div>
+      {state.status === "error" ? <p className="inlineError" role="alert">Could not load the access log: {state.error}</p> : null}
+      {state.status !== "error" && state.rows.length === 0 ? (
+        <EmptyState icon={<History size={18} />} title={state.status === "loading" ? "Loading…" : filtered ? "No reads match these filters" : "No credential reads yet"} />
+      ) : null}
+      {state.rows.length > 0 ? (
+        <div className="tableWrap panel">
+          <table className="dataTable">
+            <thead>
+              <tr><th>When</th><th>Who</th><th>Through</th><th>Secret</th><th>Result</th></tr>
+            </thead>
+            <tbody>
+              {state.rows.map((row) => (
+                <tr key={row.id}>
+                  <td className="nowrap"><time dateTime={row.at} title={new Date(row.at).toLocaleString()}>{timeAgo(row.at)}</time></td>
+                  <td>{row.actor_email || "Unknown"}</td>
+                  <td>{row.via === "api_key" ? <span className="mono">{row.api_key_name || row.api_key_prefix || "API key"}</span> : "Browser"}</td>
+                  <td className="mono">{row.credential_name || row.credential_id || "—"}</td>
+                  <td><span className={`resultTag resultTag--${row.result}`} title={row.result === "allowed" ? "" : row.detail}>{row.result}</span></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
-      </header>
-      <Card className="accessLogCard">
-        <CardContent>
-          <div className="accessLogFilters" role="group" aria-label="Filter credential reads">
-            <label>Person
-              <select value={person} onChange={(event) => setPerson(event.target.value)}>
-                <option value="">Everyone</option>
-                {people.map((email) => <option key={email} value={email}>{email}</option>)}
-              </select>
-            </label>
-            <label>API key
-              <select value={key} onChange={(event) => setKey(event.target.value)}>
-                <option value="">Any key or browser</option>
-                {keys.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
-              </select>
-            </label>
-            <label>Secret
-              <select value={secret} onChange={(event) => setSecret(event.target.value)}>
-                <option value="">All secrets</option>
-                {secrets.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
-              </select>
-            </label>
-            <Button type="button" variant="outline" size="sm" onClick={() => setReload((value) => value + 1)}>
-              <RefreshCw size={14} /> Refresh
-            </Button>
-          </div>
-          {state.status === "error" ? <p className="memberAccessNotice" role="alert">Could not load the access log: {state.error}</p> : null}
-          {state.status !== "error" && state.rows.length === 0 ? (
-            <p className="accessLogEmpty">{state.status === "loading" ? "Loading…" : filtered ? "No reads match these filters." : "No credential reads recorded yet."}</p>
-          ) : null}
-          {state.rows.length > 0 ? (
-            <table className="accessLogTable">
-              <thead>
-                <tr><th>When</th><th>Who</th><th>Through</th><th>Secret</th><th>Result</th></tr>
-              </thead>
-              <tbody>
-                {state.rows.map((row) => (
-                  <tr key={row.id}>
-                    <td><time dateTime={row.at}>{new Date(row.at).toLocaleString()}</time></td>
-                    <td>{row.actor_email || "Unknown"}</td>
-                    <td>{row.via === "api_key" ? (row.api_key_name || row.api_key_prefix || "API key") : "Browser"}</td>
-                    <td>{row.credential_name || row.credential_id || "—"}</td>
-                    <td><span className={`accessLogResult ${row.result}`} title={row.result === "allowed" ? "" : row.detail}>{row.result}</span></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          ) : null}
-        </CardContent>
-      </Card>
-    </>
+      ) : null}
+    </div>
   );
 }

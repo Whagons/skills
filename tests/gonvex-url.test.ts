@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { uiSource } from "./helpers/ui-source.ts";
 import { withGonvexProject } from "../src/lib/gonvex-url.ts";
 
 const productionRuntime = "gonvex.whagons.com";
@@ -35,6 +36,7 @@ test("the default build keeps the Gonvex backend; only the Worker build switches
   assert.match(vite, /mode === "cloudflare" \? "\/src\/backend\/cloudflare\.tsx" : "\/src\/backend\/gonvex\.tsx"/);
   const app = await readFile(new URL("../src/App.tsx", import.meta.url), "utf8");
   assert.match(app, /from "@backend"/);
+  assert.doesNotMatch(await uiSource(), /gonvex\/_generated\/react|from "\.\.?\/backend\//);
   assert.doesNotMatch(app, /gonvex\/_generated\/react/);
   const cloudflare = await readFile(new URL("../src/backend/cloudflare.tsx", import.meta.url), "utf8");
   assert.doesNotMatch(cloudflare, /gonvex\.whagons\.com|@gonvex\/client|_generated\/react/);
