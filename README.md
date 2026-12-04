@@ -207,7 +207,7 @@ go install github.com/whagons/skills/cli/cmd/whagons-dev@latest
 Commands:
 
 ```bash
-whagons-dev setup [--targets all|codex,t3,claude,cursor,opencode] [--no-startup]
+whagons-dev setup [--targets all|codex,t3,claude,antigravity,cursor,opencode] [--no-startup]
 whagons-dev --update
 whagons-dev update
 whagons-dev self-update
@@ -234,7 +234,7 @@ whagons-dev skills resolve <feedback-id> [--dismiss] [--note TEXT]
 whagons-dev skills move whagons-monitor Infra
 whagons-dev projects list
 whagons-dev skills sync ./skills
-whagons-dev skills install [--targets all|codex,t3,claude,cursor,opencode]
+whagons-dev skills install [--targets all|codex,t3,claude,antigravity,cursor,opencode]
 whagons-dev skills update
 whagons-dev skills status
 whagons-dev skills install-codex [--dir DIR]
@@ -262,10 +262,11 @@ Supported targets:
 
 - `codex`, `t3`, and `agents` use the portable `~/.agents/skills` directory. Current Codex, T3 Code, Cursor, and OpenCode understand this Agent Skills location.
 - `claude` uses `~/.claude/skills`.
+- `antigravity` (`agy` alias) uses `~/.gemini/config/skills` (shared global discovery directory for Antigravity App, CLI, IDE, and T3 Code Antigravity).
 - `cursor` explicitly uses `~/.cursor/skills` when that native path is preferred.
 - `opencode` explicitly uses `~/.config/opencode/skills` when that native path is preferred.
 
-`--targets all` selects the portable Agent Skills directory plus Claude. This covers every supported tool without making Cursor or OpenCode discover duplicate copies.
+`--targets all` selects the portable Agent Skills directory plus Claude and Antigravity. This covers every supported tool without making Cursor or OpenCode discover duplicate copies.
 
 `skills install-codex` and `skills update-codex` remain compatibility aliases for the portable Codex/T3 target. A supplied legacy `--dir` is treated as a custom linked target.
 

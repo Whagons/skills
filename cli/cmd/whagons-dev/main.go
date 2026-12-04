@@ -378,7 +378,7 @@ func runSkills(client *Client, apiKey, command string, args []string) error {
 		return nil
 	case "install":
 		fs := flag.NewFlagSet("skills install", flag.ContinueOnError)
-		targetValue := fs.String("targets", "all", "comma-separated targets: all, codex, t3, claude, cursor, opencode, agents")
+		targetValue := fs.String("targets", "all", "comma-separated targets: all, codex, t3, claude, antigravity, cursor, opencode, agents")
 		if err := fs.Parse(args); err != nil {
 			return err
 		}

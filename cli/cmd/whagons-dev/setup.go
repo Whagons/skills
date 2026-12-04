@@ -87,10 +87,11 @@ func printTargetChecklist(targets []string) {
 		selected[target] = true
 	}
 	labels := map[string]string{
-		"agents":   "Portable Agent Skills (Codex, T3, Cursor, OpenCode)",
-		"claude":   "Claude native",
-		"cursor":   "Cursor native (optional; portable path already covers it)",
-		"opencode": "OpenCode native (optional; portable path already covers it)",
+		"agents":      "Portable Agent Skills (Codex, T3, Cursor, OpenCode)",
+		"claude":      "Claude native",
+		"antigravity": "Antigravity native (~/.gemini/config/skills)",
+		"cursor":      "Cursor native (optional; portable path already covers it)",
+		"opencode":    "OpenCode native (optional; portable path already covers it)",
 	}
 	for _, target := range canonicalTargetOrder {
 		mark := "○"
@@ -101,21 +102,62 @@ func printTargetChecklist(targets []string) {
 	}
 }
 
+type targetDetector struct {
+	name     string
+	binaries []string
+	paths    []string
+}
+
+func targetDetectors(home string) []targetDetector {
+	return []targetDetector{
+		{
+			name:     "claude",
+			binaries: []string{"claude"},
+			paths:    []string{filepath.Join(home, ".claude")},
+		},
+		{
+			name:     "antigravity",
+			binaries: []string{"agy", "antigravity"},
+			paths: []string{
+				filepath.Join(home, ".gemini", "config"),
+				filepath.Join(home, ".gemini", "antigravity"),
+				filepath.Join(home, ".gemini", "antigravity-cli"),
+				filepath.Join(home, ".t3", "userdata", "providers", "antigravity"),
+			},
+		},
+	}
+}
+
+func (d targetDetector) detected() bool {
+	for _, binary := range d.binaries {
+		if _, err := exec.LookPath(binary); err == nil {
+			return true
+		}
+	}
+	for _, path := range d.paths {
+		if _, err := os.Stat(path); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func isTargetDetected(name string) bool {
+	home, _ := os.UserHomeDir()
+	for _, detector := range targetDetectors(home) {
+		if detector.name == name {
+			return detector.detected()
+		}
+	}
+	return false
+}
+
 func detectedTargets() []string {
 	selected := []string{"agents"}
 	home, _ := os.UserHomeDir()
-	checks := []struct {
-		name   string
-		binary string
-		path   string
-	}{
-		{name: "claude", binary: "claude", path: filepath.Join(home, ".claude")},
-	}
-	for _, check := range checks {
-		_, binaryErr := exec.LookPath(check.binary)
-		_, pathErr := os.Stat(check.path)
-		if binaryErr == nil || pathErr == nil {
-			selected = append(selected, check.name)
+	for _, detector := range targetDetectors(home) {
+		if detector.detected() {
+			selected = append(selected, detector.name)
 		}
 	}
 	targets, _ := normalizeTargets(selected)

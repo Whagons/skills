@@ -42,12 +42,69 @@ func TestMigrateSkillTargetsKeepsExplicitChoice(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(home, ".claude"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(home, ".gemini", "config"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	config := Config{SkillTargets: []string{"agents"}, SkillTargetsVersion: currentSkillTargetsVersion}
 	if migrateSkillTargets(&config) {
 		t.Fatal("an explicit current choice must be kept")
 	}
 	if want := []string{"agents"}; !reflect.DeepEqual(config.SkillTargets, want) {
 		t.Fatalf("targets = %v, want %v", config.SkillTargets, want)
+	}
+}
+
+func TestMigrateSkillTargetsV1AddsDetectedAntigravityWithoutReaddingClaude(t *testing.T) {
+	home := useTempHome(t)
+	if err := os.MkdirAll(filepath.Join(home, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".t3", "userdata", "providers", "antigravity"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	config := Config{SkillTargets: []string{"agents"}, SkillTargetsVersion: 1}
+	if !migrateSkillTargets(&config) {
+		t.Fatal("a version 1 config should migrate")
+	}
+	if want := []string{"agents", "antigravity"}; !reflect.DeepEqual(config.SkillTargets, want) {
+		t.Fatalf("targets = %v, want %v", config.SkillTargets, want)
+	}
+	if config.SkillTargetsVersion != currentSkillTargetsVersion {
+		t.Fatalf("version = %d, want %d", config.SkillTargetsVersion, currentSkillTargetsVersion)
+	}
+}
+
+func TestAntigravityTargetNormalizationDetectionAndPath(t *testing.T) {
+	home := useTempHome(t)
+	all, err := normalizeTargets([]string{"all"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"agents", "claude", "antigravity"}; !reflect.DeepEqual(all, want) {
+		t.Fatalf("all = %v, want %v", all, want)
+	}
+	alias, err := normalizeTargets([]string{"agy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"antigravity"}; !reflect.DeepEqual(alias, want) {
+		t.Fatalf("agy = %v, want %v", alias, want)
+	}
+	dir, err := integrationTarget("antigravity")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(home, ".gemini", "config", "skills"); dir != want {
+		t.Fatalf("dir = %q, want %q", dir, want)
+	}
+	if want := []string{"agents"}; !reflect.DeepEqual(detectedTargets(), want) {
+		t.Fatalf("detected before install = %v, want %v", detectedTargets(), want)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".gemini", "config"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"agents", "antigravity"}; !reflect.DeepEqual(detectedTargets(), want) {
+		t.Fatalf("detected after ~/.gemini/config = %v, want %v", detectedTargets(), want)
 	}
 }
 
