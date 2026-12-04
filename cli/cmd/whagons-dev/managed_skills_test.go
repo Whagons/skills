@@ -253,7 +253,7 @@ func TestNormalizeAllAvoidsDuplicateCursorAndOpenCodeDiscovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(targets) != 2 || targets[0] != "agents" || targets[1] != "claude" {
-		t.Fatalf("targets = %#v, want portable agents and claude", targets)
+	if len(targets) != 3 || targets[0] != "agents" || targets[1] != "claude" || targets[2] != "antigravity" {
+		t.Fatalf("targets = %#v, want portable agents, claude, and antigravity", targets)
 	}
 }

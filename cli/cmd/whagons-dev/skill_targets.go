@@ -10,20 +10,27 @@ import (
 )
 
 // currentSkillTargetsVersion marks configs whose saved targets are known to
-// be complete. Version 0 configs may have been narrowed to ["agents"] by the
-// old `skills install-codex`/`update-codex`, which replaced the saved list
-// instead of adding to it. Claude Code reads only ~/.claude/skills, so those
-// machines silently stopped giving Claude team skills.
-const currentSkillTargetsVersion = 1
+// be complete:
+//   - Version 0 configs may have been narrowed to ["agents"] by the old
+//     `skills install-codex`/`update-codex`, missing Claude and Antigravity.
+//   - Version 1 configs predate the Antigravity target (~/.gemini/config/skills).
+const currentSkillTargetsVersion = 2
 
-// migrateSkillTargets adds every detected agent to a version 0 config once.
-// It reports whether the config changed. Choices saved afterwards by setup or
-// `skills install --targets` carry the current version and are left alone.
+// migrateSkillTargets adds newly supported detected agents to older configs
+// once. It reports whether the config changed. Version 0 adds every detected
+// target; version 1 adds Antigravity only if detected (preserving any prior
+// Claude opt-out). Choices saved afterwards carry the current version and are
+// left alone.
 func migrateSkillTargets(config *Config) bool {
 	if config.SkillTargetsVersion >= currentSkillTargetsVersion {
 		return false
 	}
-	combined := append(append([]string(nil), config.SkillTargets...), detectedTargets()...)
+	combined := append([]string(nil), config.SkillTargets...)
+	if config.SkillTargetsVersion < 1 {
+		combined = append(combined, detectedTargets()...)
+	} else if isTargetDetected("antigravity") {
+		combined = append(combined, "antigravity")
+	}
 	targets, err := normalizeTargets(combined)
 	if err != nil || len(targets) == 0 {
 		targets = []string{"agents"}

@@ -308,13 +308,15 @@ if longer).
 `,
 	"targets": `TARGETS
 
-  agents    ~/.agents/skills          Codex, T3, Cursor, OpenCode
-  codex     alias for agents
-  t3        alias for agents
-  claude    ~/.claude/skills
-  cursor    ~/.cursor/skills           optional native target
-  opencode  ~/.config/opencode/skills  optional native target
-  all       agents, claude
+  agents       ~/.agents/skills          Codex, T3, Cursor, OpenCode
+  codex        alias for agents
+  t3           alias for agents
+  claude       ~/.claude/skills
+  antigravity  ~/.gemini/config/skills   Antigravity App, CLI, IDE, T3
+  agy          alias for antigravity
+  cursor       ~/.cursor/skills          optional native target
+  opencode     ~/.config/opencode/skills optional native target
+  all          agents, claude, antigravity
 
 Canonical copies live in ~/.whagons-dev/skills. Does not overwrite existing
 user-owned skill directories; 'skills status' lists any that hide a synced
@@ -351,9 +353,9 @@ Legacy WHAGONS_SKILLS_* names remain supported.
   whagons-dev skills install [--targets all|LIST]
 
 TARGETS
-  agents, codex, t3, claude, cursor, opencode, all
+  agents, codex, t3, claude, antigravity, agy, cursor, opencode, all
 
-The all target resolves to agents, claude. Does not overwrite user-owned skill
+The all target resolves to agents, claude, antigravity. Does not overwrite user-owned skill
 directories. Signed, unchanged managed skills are pruned after vault deletion.
 `,
 	"credentials exec": credentialsHelp,

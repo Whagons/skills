@@ -20,7 +20,7 @@ import (
 
 const managedMarkerName = ".whagons-managed.json"
 
-var canonicalTargetOrder = []string{"agents", "claude", "cursor", "opencode"}
+var canonicalTargetOrder = []string{"agents", "claude", "antigravity", "cursor", "opencode"}
 var errLocallyModifiedSkill = errors.New("managed skill was modified locally")
 
 type ManagedMarker struct {
@@ -372,15 +372,19 @@ func normalizeTargets(values []string) ([]string, error) {
 				continue
 			case "all":
 				// The portable Agent Skills directory covers Codex, T3, Cursor,
-				// and OpenCode. Claude needs its native personal directory.
+				// and OpenCode. Claude and Antigravity use their own global
+				// directories.
 				selected["agents"] = true
 				selected["claude"] = true
+				selected["antigravity"] = true
 			case "codex", "t3", "t3-code", "agents", "standard":
 				selected["agents"] = true
+			case "antigravity", "agy":
+				selected["antigravity"] = true
 			case "claude", "cursor", "opencode":
 				selected[item] = true
 			default:
-				return nil, fmt.Errorf("unknown skill target %q (use all, codex, t3, claude, cursor, opencode, or agents)", item)
+				return nil, fmt.Errorf("unknown skill target %q (use all, codex, t3, claude, antigravity, cursor, opencode, or agents)", item)
 			}
 		}
 	}
@@ -403,6 +407,8 @@ func integrationTarget(name string) (string, error) {
 		return filepath.Join(home, ".agents", "skills"), nil
 	case "claude":
 		return filepath.Join(home, ".claude", "skills"), nil
+	case "antigravity":
+		return filepath.Join(home, ".gemini", "config", "skills"), nil
 	case "cursor":
 		return filepath.Join(home, ".cursor", "skills"), nil
 	case "opencode":
