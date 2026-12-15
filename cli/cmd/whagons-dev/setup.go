@@ -64,7 +64,7 @@ func runSetup(args []string) error {
 		if err := writeConfig(config); err != nil {
 			return err
 		}
-		if err := removeDeselectedIntegrationLinks(previousTargets, targets); err != nil {
+		if err := removeDeselectedIntegrationLinks(previousTargets, targets, config); err != nil {
 			return err
 		}
 		reportSkillSync(result, targets)

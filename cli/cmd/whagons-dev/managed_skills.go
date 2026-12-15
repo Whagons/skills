@@ -304,6 +304,152 @@ func createDirectoryLink(source, destination string) error {
 	return nil
 }
 
+// integrationUsesCopy reports targets whose runtime rejects symlinks pointing
+// into ~/.whagons-dev/skills (Antigravity's read_file boundary resolves
+// symlinks and blocks paths under ~/.whagons-dev). Those targets receive
+// materialized managed copies signed with the same ManagementKey.
+func integrationUsesCopy(targetName string) bool {
+	return targetName == "antigravity"
+}
+
+func isManagedCopyDirectory(dir string, key []byte) bool {
+	if len(key) < 32 {
+		return false
+	}
+	removeStaleWriteTemps(dir)
+	_, valid, err := readManagedMarker(dir, key)
+	return err == nil && valid && managedDirectoryHasOnlyOwnedFiles(dir)
+}
+
+func writeManagedCopyFromStore(source, destination string, key []byte) error {
+	if len(key) < 32 {
+		return errors.New("managed skill signing key must be at least 32 bytes")
+	}
+	content, err := readRegularFile(filepath.Join(source, "SKILL.md"), maxSkillBytes)
+	if err != nil {
+		return err
+	}
+	markerBytes, err := readRegularFile(filepath.Join(source, managedMarkerName), 64<<10)
+	if err != nil {
+		return err
+	}
+	var marker ManagedMarker
+	if err := json.Unmarshal(markerBytes, &marker); err != nil {
+		return err
+	}
+	if !marker.owned(key) {
+		return fmt.Errorf("refusing to copy unowned skill directory: %s", source)
+	}
+	if !marker.valid(key, content) {
+		// Store copy was locally modified and preserved; sign its current
+		// content so the materialized target stays valid and prunable.
+		marker = newManagedMarker(key, Skill{ID: marker.SkillID, Name: marker.SkillName, Content: string(content)})
+		markerBytes, err = json.MarshalIndent(marker, "", "  ")
+		if err != nil {
+			return err
+		}
+		markerBytes = append(markerBytes, '\n')
+	}
+
+	if info, err := os.Lstat(destination); err == nil {
+		if isDirectoryLink(info.Mode()) {
+			if !sameResolvedPath(destination, source) {
+				return errLocallyModifiedSkill
+			}
+			if err := os.Remove(destination); err != nil {
+				return err
+			}
+		} else if info.IsDir() {
+			removeStaleWriteTemps(destination)
+			destContent, destErr := readRegularFile(filepath.Join(destination, "SKILL.md"), maxSkillBytes)
+			destMarker, destValid, markerErr := readManagedMarker(destination, key)
+			if markerErr != nil || !destMarker.owned(key) || !managedDirectoryHasOnlyOwnedFiles(destination) {
+				return errLocallyModifiedSkill
+			}
+			if !destValid && (destErr != nil || string(destContent) != string(content)) {
+				return errLocallyModifiedSkill
+			}
+			if destValid && destMarker.ContentSHA256 == marker.ContentSHA256 &&
+				destMarker.SkillID == marker.SkillID && destMarker.SkillName == marker.SkillName {
+				return nil
+			}
+		} else {
+			return errLocallyModifiedSkill
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+
+	if err := ensureSafeDirectory(destination, 0o755); err != nil {
+		return err
+	}
+	if err := writeRegularFile(filepath.Join(destination, "SKILL.md"), content, 0o644); err != nil {
+		return err
+	}
+	return writeRegularFile(filepath.Join(destination, managedMarkerName), markerBytes, 0o600)
+}
+
+func installIntegration(store, targetName, targetDir string, active map[string]bool, key []byte) (LinkResult, error) {
+	if integrationUsesCopy(targetName) {
+		return installIntegrationCopies(store, targetDir, active, key)
+	}
+	return installIntegrationLinks(store, targetDir, active)
+}
+
+func installIntegrationCopies(store, target string, active map[string]bool, key []byte) (LinkResult, error) {
+	var result LinkResult
+	if err := ensureSafeDirectory(target, 0o755); err != nil {
+		return result, err
+	}
+	names := make([]string, 0, len(active))
+	for name := range active {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		source := filepath.Join(store, name)
+		destination := filepath.Join(target, name)
+		if err := writeManagedCopyFromStore(source, destination, key); err != nil {
+			if errors.Is(err, errLocallyModifiedSkill) {
+				result.Conflicts = append(result.Conflicts, name)
+				continue
+			}
+			return result, fmt.Errorf("copy %s: %w", name, err)
+		}
+		result.Linked = append(result.Linked, name)
+	}
+
+	entries, err := os.ReadDir(target)
+	if err != nil {
+		return result, err
+	}
+	storeAbs, err := filepath.Abs(store)
+	if err != nil {
+		return result, err
+	}
+	for _, entry := range entries {
+		if active[entry.Name()] {
+			continue
+		}
+		path := filepath.Join(target, entry.Name())
+		if resolvedAbs, managedLink := managedLinkTarget(path); managedLink && samePath(filepath.Dir(resolvedAbs), storeAbs) {
+			if err := os.Remove(path); err != nil {
+				return result, err
+			}
+			result.Removed = append(result.Removed, entry.Name())
+			continue
+		}
+		if entry.IsDir() && isManagedCopyDirectory(path, key) {
+			if err := os.RemoveAll(path); err != nil {
+				return result, err
+			}
+			result.Removed = append(result.Removed, entry.Name())
+		}
+	}
+	sort.Strings(result.Removed)
+	return result, nil
+}
+
 func installIntegrationLinks(store, target string, active map[string]bool) (LinkResult, error) {
 	var result LinkResult
 	if err := ensureSafeDirectory(target, 0o755); err != nil {
@@ -511,7 +657,7 @@ func syncManagedSkills(client *Client, apiKey string, config *Config, targets []
 		if err != nil {
 			return result, err
 		}
-		linkResult, err := installIntegrationLinks(store, targetDir, active)
+		linkResult, err := installIntegration(store, targetName, targetDir, active, key)
 		if err != nil {
 			return result, fmt.Errorf("install %s integration: %w", targetName, err)
 		}
@@ -566,25 +712,37 @@ func installAndRememberSkillsAdopting(client *Client, apiKey string, targets []s
 		return err
 	}
 	if adopt {
-		if err := adoptSyncConflicts(&result, time.Now()); err != nil {
+		if err := adoptSyncConflicts(&result, config, time.Now()); err != nil {
 			return err
 		}
 	}
 	if err := writeConfig(config); err != nil {
 		return err
 	}
-	if err := removeDeselectedIntegrationLinks(previousTargets, targets); err != nil {
+	if err := removeDeselectedIntegrationLinks(previousTargets, targets, config); err != nil {
 		return err
 	}
 	reportSkillSync(result, targets)
 	return nil
 }
 
-func removeDeselectedIntegrationLinks(previous, current []string) error {
+func decodeManagementKey(encoded string) []byte {
+	if encoded == "" {
+		return nil
+	}
+	key, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil || len(key) < 32 {
+		return nil
+	}
+	return key
+}
+
+func removeDeselectedIntegrationLinks(previous, current []string, config Config) error {
 	selected := map[string]bool{}
 	for _, name := range current {
 		selected[name] = true
 	}
+	key := decodeManagementKey(config.ManagementKey)
 	for _, name := range previous {
 		if selected[name] {
 			continue
@@ -593,7 +751,7 @@ func removeDeselectedIntegrationLinks(previous, current []string) error {
 		if err != nil {
 			return err
 		}
-		if _, err := installIntegrationLinks(managedSkillsDir(), target, map[string]bool{}); err != nil {
+		if _, err := installIntegration(managedSkillsDir(), name, target, map[string]bool{}, key); err != nil {
 			return fmt.Errorf("remove disabled %s integration links: %w", name, err)
 		}
 	}

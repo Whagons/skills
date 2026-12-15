@@ -262,7 +262,7 @@ Supported targets:
 
 - `codex`, `t3`, and `agents` use the portable `~/.agents/skills` directory. Current Codex, T3 Code, Cursor, and OpenCode understand this Agent Skills location.
 - `claude` uses `~/.claude/skills`.
-- `antigravity` (`agy` alias) uses `~/.gemini/config/skills` (shared global discovery directory for Antigravity App, CLI, IDE, and T3 Code Antigravity).
+- `antigravity` (`agy` alias) uses `~/.gemini/config/skills` (shared global discovery directory for Antigravity App, CLI, IDE, and T3 Code Antigravity). Skills are synced as signed managed copies rather than symlinks into `~/.whagons-dev/skills` so Antigravity's file-read boundary can read them.
 - `cursor` explicitly uses `~/.cursor/skills` when that native path is preferred.
 - `opencode` explicitly uses `~/.config/opencode/skills` when that native path is preferred.
 

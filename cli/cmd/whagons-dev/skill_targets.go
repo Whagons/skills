@@ -53,10 +53,11 @@ func replacedCopiesDir() string {
 	return filepath.Join(filepath.Dir(managedSkillsDir()), "skill-backups", "replaced-copies")
 }
 
-// adoptUserCopies replaces plain skill directories that block a managed link
-// with that link. Each directory is moved to the backup folder first, so
-// nothing is deleted. It returns the names it replaced and the backup folder.
-func adoptUserCopies(store, targetName string, names []string, now time.Time) ([]string, string, error) {
+// adoptUserCopies replaces plain skill directories that block a managed
+// integration entry (link or materialized copy). Each directory is moved to
+// the backup folder first, so nothing is deleted. It returns the names it
+// replaced and the backup folder.
+func adoptUserCopies(store, targetName string, names []string, key []byte, now time.Time) ([]string, string, error) {
 	if len(names) == 0 {
 		return nil, "", nil
 	}
@@ -68,6 +69,7 @@ func adoptUserCopies(store, targetName string, names []string, now time.Time) ([
 	if err := os.MkdirAll(backupDir, 0o700); err != nil {
 		return nil, "", err
 	}
+	useCopy := integrationUsesCopy(targetName)
 	var adopted []string
 	for _, name := range names {
 		source := filepath.Join(store, name)
@@ -79,6 +81,9 @@ func adoptUserCopies(store, targetName string, names []string, now time.Time) ([
 		if err != nil || sameResolvedPath(destination, source) {
 			continue
 		}
+		if useCopy && info.IsDir() && isManagedCopyDirectory(destination, key) {
+			continue
+		}
 		if info.Mode()&os.ModeSymlink != 0 || isDirectoryLink(info.Mode()) {
 			// A link the user pointed elsewhere on purpose; leave it.
 			continue
@@ -86,7 +91,11 @@ func adoptUserCopies(store, targetName string, names []string, now time.Time) ([
 		if err := os.Rename(destination, filepath.Join(backupDir, name)); err != nil {
 			return adopted, backupDir, fmt.Errorf("back up %s: %w", destination, err)
 		}
-		if err := createDirectoryLink(source, destination); err != nil {
+		if useCopy {
+			if err := writeManagedCopyFromStore(source, destination, key); err != nil {
+				return adopted, backupDir, fmt.Errorf("copy %s: %w", name, err)
+			}
+		} else if err := createDirectoryLink(source, destination); err != nil {
 			return adopted, backupDir, fmt.Errorf("link %s: %w", name, err)
 		}
 		adopted = append(adopted, name)
@@ -100,7 +109,8 @@ func adoptUserCopies(store, targetName string, names []string, now time.Time) ([
 
 // adoptSyncConflicts replaces the conflicts a sync reported and clears them
 // from the result.
-func adoptSyncConflicts(result *SkillSyncResult, now time.Time) error {
+func adoptSyncConflicts(result *SkillSyncResult, config Config, now time.Time) error {
+	key := decodeManagementKey(config.ManagementKey)
 	targets := make([]string, 0, len(result.Links))
 	for target := range result.Links {
 		targets = append(targets, target)
@@ -108,7 +118,7 @@ func adoptSyncConflicts(result *SkillSyncResult, now time.Time) error {
 	sort.Strings(targets)
 	for _, target := range targets {
 		links := result.Links[target]
-		adopted, backupDir, err := adoptUserCopies(managedSkillsDir(), target, links.Conflicts, now)
+		adopted, backupDir, err := adoptUserCopies(managedSkillsDir(), target, links.Conflicts, key, now)
 		if len(adopted) > 0 {
 			fmt.Printf("✓ %s: replaced local copies with synced skills: %s (old copies in %s)\n", target, strings.Join(adopted, ", "), backupDir)
 			links.Conflicts = without(links.Conflicts, adopted)
@@ -144,6 +154,7 @@ func integrationConflicts(config Config) map[string][]string {
 		return conflicts
 	}
 	store := managedSkillsDir()
+	key := decodeManagementKey(config.ManagementKey)
 	active, err := managedActiveNames(store, config.ManagementKey)
 	if err != nil {
 		return conflicts
@@ -153,14 +164,21 @@ func integrationConflicts(config Config) map[string][]string {
 		if err != nil {
 			continue
 		}
+		useCopy := integrationUsesCopy(target)
 		for name := range active {
 			destination := filepath.Join(targetDir, name)
-			if _, err := os.Lstat(destination); err != nil {
+			info, err := os.Lstat(destination)
+			if err != nil {
 				continue
 			}
-			if !sameResolvedPath(destination, filepath.Join(store, name)) {
-				conflicts[target] = append(conflicts[target], name)
+			source := filepath.Join(store, name)
+			if sameResolvedPath(destination, source) {
+				continue
 			}
+			if useCopy && info.IsDir() && isManagedCopyDirectory(destination, key) {
+				continue
+			}
+			conflicts[target] = append(conflicts[target], name)
 		}
 		sort.Strings(conflicts[target])
 	}
@@ -181,6 +199,7 @@ func runSkillsAdopt(args []string) error {
 	for _, name := range args {
 		wanted[name] = true
 	}
+	key := decodeManagementKey(config.ManagementKey)
 	now := time.Now()
 	replaced := 0
 	for target, names := range integrationConflicts(config) {
@@ -190,7 +209,7 @@ func runSkillsAdopt(args []string) error {
 				selected = append(selected, name)
 			}
 		}
-		adopted, backupDir, err := adoptUserCopies(managedSkillsDir(), target, selected, now)
+		adopted, backupDir, err := adoptUserCopies(managedSkillsDir(), target, selected, key, now)
 		if len(adopted) > 0 {
 			replaced += len(adopted)
 			fmt.Printf("✓ %s: replaced %s (old copies in %s)\n", target, strings.Join(adopted, ", "), backupDir)

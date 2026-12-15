@@ -106,7 +106,7 @@ func syncConfiguredOnce() (string, error) {
 	}
 	if migrated {
 		fmt.Printf("%s skill targets updated to: %s\n", time.Now().Format(time.RFC3339), strings.Join(targets, ", "))
-		if err := adoptSyncConflicts(&result, time.Now()); err != nil {
+		if err := adoptSyncConflicts(&result, config, time.Now()); err != nil {
 			return "", err
 		}
 		if err := writeConfig(config); err != nil {
