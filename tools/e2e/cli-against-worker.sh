@@ -103,6 +103,22 @@ cli skills feedback --skill fixture-skill-1 | grep -q '^No open feedback' || fai
 [ "$(cli skills feedback --skill fixture-skill-1 --all | grep -cE $'\t(fixed|dismissed)\t')" -eq 2 ] || fail "expected one fixed and one dismissed report"
 echo "reported, dismissed and resolved by publish"
 
+step "publish, selectively read, install and hide a skill bundle"
+mkdir -p "$work/bundle/references"
+printf '%s\n' '---' 'name: bundle' 'description: Verify fixtures.' '---' 'For a release read references/release.md.' > "$work/bundle/SKILL.md"
+printf '%s\n' 'Verify the release revision.' > "$work/bundle/references/release.md"
+(cd "$work" && WHAGONS_DEV_REVIEW_COMMAND='cat >/dev/null; echo "{\"verdict\":\"publish\",\"problems\":[]}"' \
+  cli skills publish "$work/bundle")
+cli skills get bundle | grep -q 'Verify the release revision' || fail "missing inline fallback"
+cli skills get bundle --file references/release.md | cmp - "$work/bundle/references/release.md"
+cli skills install --targets agents,antigravity
+cmp "$work/bundle/SKILL.md" "$HOME/.agents/skills/bundle/SKILL.md"
+cli skills hide agents bundle
+[ ! -e "$HOME/.agents/skills/bundle" ] || fail "hidden bundle still linked"
+cmp "$work/bundle/references/release.md" "$HOME/.gemini/config/skills/bundle/references/release.md"
+cli skills show agents bundle
+cmp "$work/bundle/references/release.md" "$HOME/.agents/skills/bundle/references/release.md"
+
 step "daemon picks up a newly published skill (polls every 20s)"
 cli daemon --interval 60s --no-self-update >"$work/daemon.log" 2>&1 &
 pids+=($!)

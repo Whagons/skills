@@ -96,3 +96,19 @@ describe("workspace skill publishing", () => {
     expect(synced.find((row: any) => row.id === skill.id).content).toBe(content);
   });
 });
+
+describe("progressive disclosure", () => {
+  it("preserves the complete skill for old clients and gates every appendix", async () => {
+    const f = await fixture();
+    const path = "references/checks.md";
+    const content = `Read ${path} when testing.\n\n<!-- whagons:file ${path} -->\nVerify the output.\n<!-- whagons:end -->`;
+    await f.upload(f.ownerKey, "release", content, true);
+    expect((await f.live(f.memberKey)).release).toBe(content);
+    for (const bad of ["../escape", "scripts/con.cmd", "assets/../test", "scripts/Foo.py", "references/skill.md/other"]) {
+      await fails("agent.skills.upload", { apiKey: f.ownerKey, name: "release", content: content.replaceAll(path, bad), publish: true }, "invalid skill resource");
+    }
+    await fails("skills.save", { sessionToken: f.owner, name: "release", content: content.replace("Verify", "word ".repeat(2001)) }, "the limit is 2000");
+    await fails("skills.save", { sessionToken: f.owner, name: "release", content: content.replace("Read " + path, "Read it") }, "unique and referenced");
+    expect((await f.live(f.memberKey)).release).toBe(content);
+  });
+});

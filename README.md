@@ -252,9 +252,47 @@ whagons-dev credentials delete <id>
 
 `credentials exec` writes the credential to a temporary mode-`0600` file, exposes its path as `WHAGONS_CREDENTIAL_FILE` and `<NAME>_FILE`, and deletes it after the child exits. The child receives a minimal non-secret environment. Use `--inherit-env NAME[,NAME...]` for additional non-secret variables, `--via stdin` for stdin delivery, or the explicit compatibility mode `--via env` for flattened credential variables.
 
+### Progressive disclosure
+
+Put the trigger, permission boundaries, required checks, and common decisions in `SKILL.md`. Give each optional procedure a relative path, a condition for reading it and a heading for people using the single-file version. For example, “If verification fails, read `references/recovery.md` (Recovery in single-file copies).”
+
+```sh
+whagons-dev skills get deploy --dir ./staged-deploy
+# Edit the entry and its supporting files outside the managed store.
+whagons-dev skills publish ./staged-deploy --id <existing-id>
+whagons-dev skills get deploy --file SKILL.md
+whagons-dev skills get deploy --file references/recovery.md
+```
+
+The export directory must be new. Directory publishing reads only a root `SKILL.md` and up to 64 referenced UTF-8 text files directly under `references/`, `assets/` or `scripts/`. Use lowercase ASCII letters, digits, underscores and hyphens, start with a letter or digit and use a single extension. Links, nested directories, Windows device names, additional entries and binary files are rejected. Bundle text uses LF and a final newline. Sync writes scripts as ordinary files and never runs them. Review them before using an interpreter. Keep caches and generated outputs outside managed directories.
+
+The API, editor, clipboard, and plain `skills get` retain the whole Markdown source. This lets older clients use the appendices inline. The complete document passes the same review, word and byte limits, approval, access controls and versioning as any other skill. A single-file publisher can append files in this form after the main instructions. The marker prefix `<!-- whagons:` is reserved.
+
+```md
+For failed verification read references/recovery.md (Recovery in single-file copies).
+
+<!-- whagons:file references/recovery.md -->
+## Recovery
+
+Check which release is running before retrying.
+<!-- whagons:end -->
+```
+
+Publish the **directory** after editing an unpacked skill. Passing just the extracted entry can lose its supporting files. Bulk `skills sync` is for complete single-file sources. To intentionally remove all resources, publish a directory containing only the revised entry. Update the CLI and its daemon together before editing bundles. An old daemon can interpret an unpacked bundle as locally changed.
+
+#### Control discovery locally
+
+```sh
+whagons-dev skills hide agents deploy
+whagons-dev skills status
+whagons-dev skills show agents deploy
+```
+
+Use an installed target and installed skill directory names. All skills are visible by default. Hiding removes only managed links or unchanged copies from that target. The signed store stays current, and `skills list` and `get` still work within the caller's Vault permissions. Codex and T3 share `agents`. Clients that scan multiple roots may still see the skill through another integration or a user-owned alias. Refresh the client catalog after changes. This setting has no effect on other machines or workspace roles.
+
 ### Managed skills and integrations
 
-The canonical store is `~/.whagons-dev/skills/<skill-name>/`. Each skill has a secret-key-authenticated `.whagons-managed.json` ownership marker. A sync will only overwrite or delete a directory when that signature is valid and the local `SKILL.md` still matches its recorded hash. Locally modified and unsigned directories are preserved and reported.
+The canonical store is `~/.whagons-dev/skills/<skill-name>/`. Each skill has a secret-key-authenticated `.whagons-managed.json` ownership marker. A sync will only overwrite or delete a directory when that signature is valid and the complete local file set, including each resource path and its contents, still matches its recorded hash. Locally modified and unsigned directories are preserved and reported.
 
 The CLI creates one link per managed skill, never replaces an existing user-owned skill, and removes links and canonical directories when the corresponding vault skill is deleted. On Windows it falls back to directory junctions when ordinary symlinks are unavailable.
 

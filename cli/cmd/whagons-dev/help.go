@@ -124,9 +124,9 @@ Use: whagons-dev help <topic>
 const skillsHelp = `SKILL COMMANDS
 
   whagons-dev skills list
-  whagons-dev skills get <name-or-id> [--output FILE]
+  whagons-dev skills get <name-or-id> [--file PATH] [--output FILE] | --dir NEW_DIR
   whagons-dev skills copy <name-or-id>
-  whagons-dev skills publish <SKILL.md> [--name NAME] [--id ID] [--summary TEXT]
+  whagons-dev skills publish <SKILL.md|DIR> [--name NAME] [--id ID] [--summary TEXT]
       [--resolves ID,ID] [--project NAME]
   whagons-dev skills report <name> [--kind wrong|outdated|unclear|other] <text...>
   whagons-dev skills report <name> [--kind KIND] -        (text from stdin)
@@ -137,12 +137,24 @@ const skillsHelp = `SKILL COMMANDS
   whagons-dev skills install [--targets all|LIST]
   whagons-dev skills update
   whagons-dev skills status
+  whagons-dev skills hide TARGET NAME...
+  whagons-dev skills show TARGET NAME...
   whagons-dev skills adopt <name>... | --all
   whagons-dev skills delete <name-or-id>
 
 Compatibility
   whagons-dev skills install-codex [--dir DIR]
   whagons-dev skills update-codex [--dir DIR]
+
+Progressive disclosure
+  Publish a directory with SKILL.md and referenced text files directly in
+  references/, scripts/ or assets/. Mention each path in the entry. Sync
+  installs these separately. Use get --file SKILL.md for just the entry,
+  --file references/example.md for one guide, --dir to edit the whole
+  bundle, or plain get for readable single-file Markdown. Scripts never
+  run on sync. Hide/show affects one installed integration on this machine.
+  Codex and T3 share the agents target. Hidden skills remain available
+  through skills list and get.
 
 Publishing replaces the skill for every developer within seconds. A gate
 runs first: it diffs against the published version, rejects filler and
@@ -243,9 +255,9 @@ const fullReference = `ALL COMMANDS
   whagons-dev auth logout [--local-only]
 
   whagons-dev skills list
-  whagons-dev skills get <name-or-id> [--output FILE]
+  whagons-dev skills get <name-or-id> [--file PATH] [--output FILE] | --dir NEW_DIR
   whagons-dev skills copy <name-or-id>
-  whagons-dev skills publish <SKILL.md> [--name NAME] [--id ID] [--summary TEXT]
+  whagons-dev skills publish <SKILL.md|DIR> [--name NAME] [--id ID] [--summary TEXT]
       [--resolves ID,ID] [--project NAME]
   whagons-dev skills report <name> [--kind wrong|outdated|unclear|other] <text...|->
   whagons-dev skills feedback [--skill NAME] [--all]
@@ -255,6 +267,8 @@ const fullReference = `ALL COMMANDS
   whagons-dev skills install [--targets all|LIST]
   whagons-dev skills update
   whagons-dev skills status
+  whagons-dev skills hide TARGET NAME...
+  whagons-dev skills show TARGET NAME...
   whagons-dev skills adopt <name>... | --all
   whagons-dev skills install-codex [--dir DIR]
   whagons-dev skills update-codex [--dir DIR]
@@ -362,7 +376,7 @@ directories. Signed, unchanged managed skills are pruned after vault deletion.
 }
 
 func init() {
-	for _, command := range []string{"list", "get", "copy", "publish", "sync", "update", "status", "install-codex", "update-codex", "delete", "report", "feedback", "resolve", "move"} {
+	for _, command := range []string{"list", "get", "copy", "hide", "show", "publish", "sync", "update", "status", "install-codex", "update-codex", "delete", "report", "feedback", "resolve", "move"} {
 		helpPages["skills "+command] = skillsHelp
 	}
 	helpPages["projects list"] = projectsHelp
