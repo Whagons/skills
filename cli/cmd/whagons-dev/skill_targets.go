@@ -2,8 +2,10 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -165,7 +167,7 @@ func integrationConflicts(config Config) map[string][]string {
 			continue
 		}
 		useCopy := integrationUsesCopy(target)
-		for name := range active {
+		for name := range config.visibleSkills(target, active) {
 			destination := filepath.Join(targetDir, name)
 			info, err := os.Lstat(destination)
 			if err != nil {
@@ -221,5 +223,63 @@ func runSkillsAdopt(args []string) error {
 	if replaced == 0 {
 		fmt.Println("Nothing to replace; every synced skill is already linked.")
 	}
+	return nil
+}
+
+// Discovery filters only the integration, never the permission-filtered store.
+func (config Config) visibleSkills(target string, active map[string]bool) map[string]bool {
+	if len(config.HiddenSkills[target]) == 0 {
+		return active
+	}
+	visible := maps.Clone(active)
+	for _, name := range config.HiddenSkills[target] {
+		delete(visible, name)
+	}
+	return visible
+}
+
+func changeDiscovery(client *Client, apiKey, action string, args []string) error {
+	if len(args) < 2 {
+		return fmt.Errorf("usage: skills %s TARGET NAME...", action)
+	}
+	targets, err := normalizeTargets(args[:1])
+	if err != nil {
+		return err
+	}
+	config, err := readConfig()
+	if err != nil {
+		return err
+	}
+	if len(targets) != 1 || !slices.Contains(config.SkillTargets, targets[0]) {
+		return fmt.Errorf("choose one installed integration from skills status")
+	}
+	target := targets[0]
+	if config.HiddenSkills == nil {
+		config.HiddenSkills = map[string][]string{}
+	}
+	hidden := config.HiddenSkills[target]
+	for _, name := range args[1:] {
+		if name == "" || name != safePathName(name) {
+			return fmt.Errorf("use the installed directory name for %q", name)
+		}
+		if action == "hide" {
+			if !slices.Contains(hidden, name) {
+				hidden = append(hidden, name)
+			}
+		} else {
+			hidden = slices.DeleteFunc(hidden, func(v string) bool { return v == name })
+		}
+	}
+	sort.Strings(hidden)
+	config.HiddenSkills[target] = hidden
+	result, err := syncManagedSkills(client, apiKey, &config, []string{target})
+	if err != nil {
+		return err
+	}
+	if err := writeConfig(config); err != nil {
+		return err
+	}
+	reportSkillSync(result, []string{target})
+	fmt.Printf("%s hidden skills: %v\n", target, hidden)
 	return nil
 }

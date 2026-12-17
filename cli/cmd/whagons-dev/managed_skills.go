@@ -21,6 +21,7 @@ import (
 const managedMarkerName = ".whagons-managed.json"
 
 var canonicalTargetOrder = []string{"agents", "claude", "antigravity", "cursor", "opencode"}
+var errInvalidBundle = errors.New("invalid skill bundle")
 var errLocallyModifiedSkill = errors.New("managed skill was modified locally")
 
 type ManagedMarker struct {
@@ -92,81 +93,111 @@ func (marker ManagedMarker) owned(key []byte) bool {
 	return hmac.Equal([]byte(marker.Signature), []byte(want))
 }
 
-func readManagedMarker(dir string, key []byte) (ManagedMarker, bool, error) {
-	content, err := readRegularFile(filepath.Join(dir, "SKILL.md"), maxSkillBytes)
-	if err != nil {
-		return ManagedMarker{}, false, err
-	}
-	markerBytes, err := readRegularFile(filepath.Join(dir, managedMarkerName), 64<<10)
-	if err != nil {
-		return ManagedMarker{}, false, err
-	}
+func readInstalled(dir string, key []byte) (ManagedMarker, skillFiles, bool, error) {
 	var marker ManagedMarker
-	if err := json.Unmarshal(markerBytes, &marker); err != nil {
-		return ManagedMarker{}, false, err
+	b, err := readRegularFile(filepath.Join(dir, managedMarkerName), 64<<10)
+	if err != nil {
+		return marker, nil, false, err
 	}
-	return marker, marker.valid(key, content), nil
+	if err := json.Unmarshal(b, &marker); err != nil {
+		return marker, nil, false, err
+	}
+	if !marker.owned(key) {
+		return marker, nil, false, nil
+	}
+	files, err := readSkillDir(dir, true)
+	if err != nil {
+		return marker, nil, false, nil
+	}
+	return marker, files, marker.valid(key, []byte(files.signedContent())), nil
 }
 
-func managedDirectoryHasOnlyOwnedFiles(dir string) bool {
-	entries, err := os.ReadDir(dir)
-	if err != nil || len(entries) != 2 {
-		return false
-	}
-	seen := map[string]bool{}
-	for _, entry := range entries {
-		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
-			return false
-		}
-		seen[entry.Name()] = true
-	}
-	return seen["SKILL.md"] && seen[managedMarkerName]
+func readManagedMarker(dir string, key []byte) (ManagedMarker, bool, error) {
+	marker, _, valid, err := readInstalled(dir, key)
+	return marker, valid, err
 }
 
 func writeManagedSkill(dir string, skill Skill, key []byte) error {
+	files, err := splitSkill(skill.Content)
+	if err != nil {
+		return fmt.Errorf("%w %q: %w", errInvalidBundle, skill.Name, err)
+	}
+	return installFiles(dir, skill, files, key)
+}
+
+// Stage the entire revision before exposing any files. Moving the old tree
+// aside also lets us recheck ownership before deleting it.
+func installFiles(dir string, skill Skill, files skillFiles, key []byte) error {
 	if len(key) < 32 {
 		return errors.New("managed skill signing key must be at least 32 bytes")
 	}
+	skill.Content = files.signedContent()
+	next := newManagedMarker(key, skill)
+	existing := false
+	var old ManagedMarker
 	if info, err := os.Lstat(dir); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		if !info.IsDir() || isDirectoryLink(info.Mode()) {
 			return fmt.Errorf("refusing non-directory managed skill path: %s", dir)
 		}
+		existing = true
 		removeStaleWriteTemps(dir)
-		marker, valid, markerErr := readManagedMarker(dir, key)
-		if markerErr != nil || !marker.owned(key) {
-			return fmt.Errorf("refusing to overwrite unowned or locally modified skill directory: %s", dir)
+		marker, current, valid, err := readInstalled(dir, key)
+		if err != nil || !marker.owned(key) {
+			return fmt.Errorf("refusing to overwrite unowned skill directory: %s", dir)
 		}
-		if !valid && !interruptedUpdateOf(dir, skill) {
+		// Recover an interrupted legacy write only if all bytes match the vault.
+		if !valid && (len(current) != 1 || len(files) != 1 || current["SKILL.md"] != files["SKILL.md"]) {
 			return fmt.Errorf("%w: %s", errLocallyModifiedSkill, dir)
 		}
-		if !managedDirectoryHasOnlyOwnedFiles(dir) {
-			return fmt.Errorf("%w: %s contains additional files", errLocallyModifiedSkill, dir)
+		if valid && marker == next {
+			return nil
 		}
+		old = marker
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	if err := ensureSafeDirectory(dir, 0o755); err != nil {
+	parent := filepath.Dir(dir)
+	if err := os.MkdirAll(parent, 0755); err != nil {
 		return err
 	}
-	if err := writeRegularFile(filepath.Join(dir, "SKILL.md"), []byte(skill.Content), 0o644); err != nil {
-		return err
-	}
-	marker := newManagedMarker(key, skill)
-	markerBytes, err := json.MarshalIndent(marker, "", "  ")
+	tmp, err := os.MkdirTemp(parent, ".whagons-stage-")
 	if err != nil {
 		return err
 	}
-	markerBytes = append(markerBytes, '\n')
-	return writeRegularFile(filepath.Join(dir, managedMarkerName), markerBytes, 0o600)
-}
-
-// A sync writes SKILL.md and then the marker, each by atomic rename. If it
-// stops between the two, SKILL.md already holds the vault content while the
-// marker still signs the previous version. That is our own unfinished update,
-// not a local edit, so finishing it must not preserve the skill forever.
-func interruptedUpdateOf(dir string, skill Skill) bool {
-	content, err := readRegularFile(filepath.Join(dir, "SKILL.md"), maxSkillBytes)
-	return err == nil && string(content) == skill.Content
+	defer os.Remove(tmp)
+	stage := filepath.Join(tmp, "new")
+	defer os.RemoveAll(stage)
+	if err := files.write(stage); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(next, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := writeRegularFile(filepath.Join(stage, managedMarkerName), append(data, '\n'), 0600); err != nil {
+		return err
+	}
+	if !existing {
+		return replaceFile(stage, dir)
+	}
+	backup := filepath.Join(tmp, "old")
+	if err := replaceFile(dir, backup); err != nil {
+		return err
+	}
+	rollback := func(reason error) error {
+		if err := replaceFile(backup, dir); err != nil {
+			return fmt.Errorf("%w (prior skill retained at %s: %v)", reason, backup, err)
+		}
+		return reason
+	}
+	check, previous, valid, err := readInstalled(backup, key)
+	if err != nil || old != check || (!valid && (len(previous) != 1 || len(files) != 1 || previous["SKILL.md"] != files["SKILL.md"])) {
+		return rollback(errLocallyModifiedSkill)
+	}
+	if err := replaceFile(stage, dir); err != nil {
+		return rollback(err)
+	}
+	return os.RemoveAll(backup)
 }
 
 // staleWriteTempAge keeps a concurrent writer's in-flight temp file alive.
@@ -214,7 +245,7 @@ func pruneManagedSkills(root string, active map[string]bool, key []byte) (PruneR
 			}
 			continue
 		}
-		if !valid || !managedDirectoryHasOnlyOwnedFiles(dir) {
+		if !valid {
 			result.Preserved = append(result.Preserved, entry.Name())
 			continue
 		}
@@ -318,39 +349,17 @@ func isManagedCopyDirectory(dir string, key []byte) bool {
 	}
 	removeStaleWriteTemps(dir)
 	_, valid, err := readManagedMarker(dir, key)
-	return err == nil && valid && managedDirectoryHasOnlyOwnedFiles(dir)
+	return err == nil && valid
 }
 
 func writeManagedCopyFromStore(source, destination string, key []byte) error {
-	if len(key) < 32 {
-		return errors.New("managed skill signing key must be at least 32 bytes")
-	}
-	content, err := readRegularFile(filepath.Join(source, "SKILL.md"), maxSkillBytes)
+	marker, files, valid, err := readInstalled(source, key)
 	if err != nil {
 		return err
 	}
-	markerBytes, err := readRegularFile(filepath.Join(source, managedMarkerName), 64<<10)
-	if err != nil {
-		return err
+	if !valid {
+		return errLocallyModifiedSkill
 	}
-	var marker ManagedMarker
-	if err := json.Unmarshal(markerBytes, &marker); err != nil {
-		return err
-	}
-	if !marker.owned(key) {
-		return fmt.Errorf("refusing to copy unowned skill directory: %s", source)
-	}
-	if !marker.valid(key, content) {
-		// Store copy was locally modified and preserved; sign its current
-		// content so the materialized target stays valid and prunable.
-		marker = newManagedMarker(key, Skill{ID: marker.SkillID, Name: marker.SkillName, Content: string(content)})
-		markerBytes, err = json.MarshalIndent(marker, "", "  ")
-		if err != nil {
-			return err
-		}
-		markerBytes = append(markerBytes, '\n')
-	}
-
 	if info, err := os.Lstat(destination); err == nil {
 		if isDirectoryLink(info.Mode()) {
 			if !sameResolvedPath(destination, source) {
@@ -359,34 +368,13 @@ func writeManagedCopyFromStore(source, destination string, key []byte) error {
 			if err := os.Remove(destination); err != nil {
 				return err
 			}
-		} else if info.IsDir() {
-			removeStaleWriteTemps(destination)
-			destContent, destErr := readRegularFile(filepath.Join(destination, "SKILL.md"), maxSkillBytes)
-			destMarker, destValid, markerErr := readManagedMarker(destination, key)
-			if markerErr != nil || !destMarker.owned(key) || !managedDirectoryHasOnlyOwnedFiles(destination) {
-				return errLocallyModifiedSkill
-			}
-			if !destValid && (destErr != nil || string(destContent) != string(content)) {
-				return errLocallyModifiedSkill
-			}
-			if destValid && destMarker.ContentSHA256 == marker.ContentSHA256 &&
-				destMarker.SkillID == marker.SkillID && destMarker.SkillName == marker.SkillName {
-				return nil
-			}
-		} else {
+		} else if !info.IsDir() || !isManagedCopyDirectory(destination, key) {
 			return errLocallyModifiedSkill
 		}
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-
-	if err := ensureSafeDirectory(destination, 0o755); err != nil {
-		return err
-	}
-	if err := writeRegularFile(filepath.Join(destination, "SKILL.md"), content, 0o644); err != nil {
-		return err
-	}
-	return writeRegularFile(filepath.Join(destination, managedMarkerName), markerBytes, 0o600)
+	return installFiles(destination, Skill{ID: marker.SkillID, Name: marker.SkillName}, files, key)
 }
 
 func installIntegration(store, targetName, targetDir string, active map[string]bool, key []byte) (LinkResult, error) {
@@ -642,6 +630,16 @@ func syncManagedSkills(client *Client, apiKey string, config *Config, targets []
 			return result, fmt.Errorf("refusing oversized skill %s (%d bytes)", skill.Name, len(skill.Content))
 		}
 		if err := writeManagedSkill(filepath.Join(store, name), skill, key); err != nil {
+			if errors.Is(err, errInvalidBundle) {
+				// A legacy server can accept malformed markup. Keep the last good
+				// install without blocking updates or revocations for other skills.
+				fmt.Printf("! %v\n", err)
+				result.Skipped = append(result.Skipped, name)
+				if _, ok, _ := readManagedMarker(filepath.Join(store, name), key); ok {
+					active[name] = true
+				}
+				continue
+			}
 			if errors.Is(err, errLocallyModifiedSkill) {
 				active[name] = true
 				result.Preserved = append(result.Preserved, name)
@@ -657,7 +655,7 @@ func syncManagedSkills(client *Client, apiKey string, config *Config, targets []
 		if err != nil {
 			return result, err
 		}
-		linkResult, err := installIntegration(store, targetName, targetDir, active, key)
+		linkResult, err := installIntegration(store, targetName, targetDir, config.visibleSkills(targetName, active), key)
 		if err != nil {
 			return result, fmt.Errorf("install %s integration: %w", targetName, err)
 		}
@@ -811,7 +809,7 @@ func reportSkillSync(result SkillSyncResult, targets []string) {
 		fmt.Printf("! Preserved locally modified managed skills: %s\n", strings.Join(result.Preserved, ", "))
 	}
 	if len(result.Skipped) > 0 {
-		fmt.Printf("! Kept local copies of skills the vault no longer serves (pending approval or deleted): %s\n", strings.Join(result.Skipped, ", "))
+		fmt.Printf("! Skipped unavailable or invalid skills: %s\n", strings.Join(result.Skipped, ", "))
 	}
 	for target, links := range result.Links {
 		if len(links.Conflicts) > 0 {
@@ -828,6 +826,11 @@ func printSkillStatus() error {
 		fmt.Println("Integrations: not configured")
 	} else {
 		fmt.Printf("Integrations: %s\n", strings.Join(config.SkillTargets, ", "))
+	}
+	for _, target := range config.SkillTargets {
+		if names := config.HiddenSkills[target]; len(names) > 0 {
+			fmt.Printf("%s hidden skills: %s\n", target, strings.Join(names, ", "))
+		}
 	}
 	if config.SyncIntervalSeconds > 0 {
 		fmt.Printf("Background interval: %s\n", time.Duration(config.SyncIntervalSeconds)*time.Second)

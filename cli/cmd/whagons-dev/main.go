@@ -34,15 +34,16 @@ type Config struct {
 	APIKey string `json:"apiKey,omitempty"`
 	// APIURL overrides the vault API endpoint. When empty the API is served
 	// from the vault app's origin (AppURL, default https://skills.whagons.com).
-	APIURL              string   `json:"apiURL,omitempty"`
-	AppURL              string   `json:"appURL,omitempty"`
-	ManagementKey       string   `json:"managementKey,omitempty"`
-	SkillTargets        []string `json:"skillTargets,omitempty"`
-	SkillTargetsVersion int      `json:"skillTargetsVersion,omitempty"`
-	SyncIntervalSeconds int      `json:"syncIntervalSeconds,omitempty"`
-	AutoSelfUpdate      bool     `json:"autoSelfUpdate,omitempty"`
-	LastSelfUpdate      string   `json:"lastSelfUpdate,omitempty"`
-	GoBinary            string   `json:"goBinary,omitempty"`
+	APIURL              string              `json:"apiURL,omitempty"`
+	AppURL              string              `json:"appURL,omitempty"`
+	ManagementKey       string              `json:"managementKey,omitempty"`
+	SkillTargets        []string            `json:"skillTargets,omitempty"`
+	HiddenSkills        map[string][]string `json:"hiddenSkills,omitempty"`
+	SkillTargetsVersion int                 `json:"skillTargetsVersion,omitempty"`
+	SyncIntervalSeconds int                 `json:"syncIntervalSeconds,omitempty"`
+	AutoSelfUpdate      bool                `json:"autoSelfUpdate,omitempty"`
+	LastSelfUpdate      string              `json:"lastSelfUpdate,omitempty"`
+	GoBinary            string              `json:"goBinary,omitempty"`
 }
 
 func configWithAuthorization(config Config, apiKey, appURL, apiURL string) Config {
@@ -285,6 +286,8 @@ func runAuth(command string, args []string) error {
 
 func runSkills(client *Client, apiKey, command string, args []string) error {
 	switch command {
+	case "hide", "show":
+		return changeDiscovery(client, apiKey, command, args)
 	case "list":
 		var skills []Skill
 		if err := client.Query("agent.skills.list", map[string]any{"apiKey": apiKey}, &skills); err != nil {
@@ -307,6 +310,8 @@ func runSkills(client *Client, apiKey, command string, args []string) error {
 	case "get":
 		fs := flag.NewFlagSet("skills get", flag.ContinueOnError)
 		output := fs.String("output", "", "output file")
+		dir := fs.String("dir", "", "export entry and resources to a new directory")
+		file := fs.String("file", "", "select SKILL.md or one resource")
 		if err := parseInterspersed(fs, args); err != nil {
 			return err
 		}
@@ -316,6 +321,23 @@ func runSkills(client *Client, apiKey, command string, args []string) error {
 		skill, err := findSkill(client, apiKey, fs.Arg(0))
 		if err != nil {
 			return err
+		}
+		if *dir != "" {
+			if *file != "" || *output != "" {
+				return errors.New("--dir cannot be combined with --file or --output")
+			}
+			return exportSkill(*dir, skill.Content)
+		}
+		if *file != "" {
+			files, err := splitSkill(skill.Content)
+			if err != nil {
+				return err
+			}
+			body, found := files[*file]
+			if !found {
+				return fmt.Errorf("skill file %q not found", *file)
+			}
+			skill.Content = body
 		}
 		if *output != "" {
 			if err := os.WriteFile(*output, []byte(skill.Content), 0o644); err != nil {
@@ -1144,11 +1166,10 @@ func replaceFile(source, destination string) error {
 }
 
 func uploadSkill(client *Client, apiKey, path, id, name, summary string) (Skill, error) {
-	contentBytes, err := readRegularFile(path, maxSkillBytes)
+	content, err := publishSource(path)
 	if err != nil {
 		return Skill{}, err
 	}
-	content := string(contentBytes)
 	metadataName, metadataSummary := parseFrontmatter(content, filepath.Base(filepath.Dir(path)))
 	name = firstNonEmpty(name, metadataName)
 	summary = firstNonEmpty(summary, metadataSummary)

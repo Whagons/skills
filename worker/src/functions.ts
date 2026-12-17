@@ -7,6 +7,7 @@ import {
   allows, callerAny, callerRole, ensureProjects, fullAccess, identityAllowed, identityRole, isOwner, normalizeScopes, parseRole,
   randomProjectID, readRole, requireAccess, roleAllows, roleGrants, scopedID, verifyAPIKey, verifySession, verifySessionIdentity,
 } from "./context";
+import { validateSkillFiles } from "./skill-files";
 import { decryptSecret, encryptSecret } from "./crypto";
 import {
   DAY_MS, VaultError, addMs, byteLength, deny, hasControl, hasSpace, hashToken, nowISO, randomID, randomToken,
@@ -159,6 +160,11 @@ function publishGate(c: Ctx, workspace: string, skill: { name: string; summary: 
     if (chars > GATE.maxDescriptionChars) {
       throw new VaultError(`skill description is ${chars} characters; the limit is ${GATE.maxDescriptionChars}`);
     }
+  }
+  try {
+    validateSkillFiles(skill.content);
+  } catch (error) {
+    throw new VaultError((error as Error).message);
   }
   const words = countWords(skill.content);
   if (words > GATE.maxWords) {
