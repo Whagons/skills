@@ -15,15 +15,26 @@ func captureStdout(t *testing.T, fn func() error) (string, error) {
 		t.Fatal(err)
 	}
 	os.Stdout = writer
+	// Drain the pipe concurrently so outputs larger than Windows' 4 KiB pipe
+	// buffer (such as "whagons-dev help all") never deadlock the writer.
+	type readResult struct {
+		data []byte
+		err  error
+	}
+	done := make(chan readResult, 1)
+	go func() {
+		data, readErr := io.ReadAll(reader)
+		done <- readResult{data: data, err: readErr}
+	}()
 	callErr := fn()
 	_ = writer.Close()
 	os.Stdout = original
-	output, readErr := io.ReadAll(reader)
+	res := <-done
 	_ = reader.Close()
-	if readErr != nil {
-		t.Fatal(readErr)
+	if res.err != nil {
+		t.Fatal(res.err)
 	}
-	return string(output), callErr
+	return string(res.data), callErr
 }
 
 func requireHelpText(t *testing.T, output string, values ...string) {
