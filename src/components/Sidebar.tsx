@@ -1,5 +1,5 @@
 import { useMemo, useState, type FormEvent } from "react";
-import { BookOpenText, Boxes, FolderLock, Folder, History, KeyRound, LogOut, Plus, Search, Settings2, ShieldCheck, Users, Vault as VaultIcon } from "lucide-react";
+import { BookOpenText, Boxes, FolderLock, Folder, History, KeyRound, LogOut, MessageSquare, Plus, Search, Settings2, ShieldCheck, Users, Vault as VaultIcon } from "lucide-react";
 import { useMutation } from "@backend";
 import { useVault } from "../app/context";
 import { projectsAPI, type Project } from "../lib/projects";
@@ -11,13 +11,23 @@ import { ThemeToggle } from "../pages/AuthPage";
 import { Button } from "./ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 
-type NavItem = { tab: VaultTab; label: string; icon: React.ReactNode; count?: number };
+type NavItem = { tab: VaultTab; label: string; icon: React.ReactNode; count?: number; accentCount?: boolean };
 
 export function Sidebar({ showAccessLog, onNavigate }: { showAccessLog: boolean; onNavigate: () => void }) {
   const vault = useVault();
-  const { me, activeTab, changeVaultTab, isWorkspaceOwner, projects, projectFilter, setProjectFilter, skills, credentials, teamMembers, activeAPIKeys } = vault;
+  const {
+    me, activeTab, changeVaultTab, isWorkspaceOwner, projects, projectFilter, setProjectFilter,
+    skills, credentials, teamMembers, activeAPIKeys, boardSupported, boardUnreadCount, boardThreads,
+  } = vault;
   const items: NavItem[] = [
     { tab: "skills", label: "Skills", icon: <BookOpenText size={15} />, count: skills.length },
+    ...(boardSupported ? [{
+      tab: "board" as const,
+      label: "Board",
+      icon: <MessageSquare size={15} />,
+      count: boardUnreadCount > 0 ? boardUnreadCount : boardThreads.length,
+      accentCount: boardUnreadCount > 0,
+    }] : []),
     { tab: "credentials", label: "Credentials", icon: <VaultIcon size={15} />, count: credentials.length },
     { tab: "apiKeys", label: "API keys", icon: <KeyRound size={15} />, count: activeAPIKeys.length },
     { tab: "team", label: "Team", icon: <Users size={15} />, count: isWorkspaceOwner ? teamMembers.length : undefined },
@@ -27,15 +37,15 @@ export function Sidebar({ showAccessLog, onNavigate }: { showAccessLog: boolean;
 
   const counts = useMemo(() => {
     const result = new Map<string, number>();
-    const source = activeTab === "credentials" ? credentials : skills;
+    const source = activeTab === "credentials" ? credentials : activeTab === "board" ? boardThreads : skills;
     for (const item of source) {
       const id = item.project_id ?? "";
       result.set(id, (result.get(id) ?? 0) + 1);
     }
     return result;
-  }, [activeTab, credentials, skills]);
-  const totalCount = activeTab === "credentials" ? credentials.length : skills.length;
-  const projectScoped = activeTab === "skills" || activeTab === "credentials";
+  }, [activeTab, credentials, boardThreads, skills]);
+  const totalCount = activeTab === "credentials" ? credentials.length : activeTab === "board" ? boardThreads.length : skills.length;
+  const projectScoped = activeTab === "skills" || activeTab === "credentials" || activeTab === "board";
 
   function openProject(id: string) {
     setProjectFilter(id);
@@ -72,7 +82,9 @@ export function Sidebar({ showAccessLog, onNavigate }: { showAccessLog: boolean;
           >
             {item.icon}
             <span>{item.label}</span>
-            {item.count !== undefined ? <small>{item.count}</small> : null}
+            {item.count !== undefined ? (
+              <small className={item.accentCount ? "navBadgeAccent" : undefined}>{item.count}</small>
+            ) : null}
           </button>
         ))}
       </nav>

@@ -40,7 +40,7 @@ export function SkillsPage() {
   const feedbackCount = inProject.filter((skill) => (skill.open_feedback ?? 0) > 0).length;
   const hasFeedbackCounts = skills.some((skill) => skill.open_feedback !== null);
 
-  const selectedSkill = inProject.find((skill) => skill.id === selectedSkillID) ?? filteredSkills[0] ?? null;
+  const selectedSkill = inProject.find((skill) => skill.id === selectedSkillID || skill.name === selectedSkillID) ?? filteredSkills[0] ?? null;
   const selectedRow = selectedSkill ? skillRows.find((row) => row.id === selectedSkill.id) ?? null : null;
   const project = projectFilter ? projectByID.get(projectFilter) : undefined;
   const creatable = projects ? creatableProjects(projects, isWorkspaceOwner, (id) => allowed("skills:write", "", id)) : [];

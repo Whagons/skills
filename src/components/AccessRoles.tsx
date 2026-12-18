@@ -1,8 +1,8 @@
 import { useMemo, useState, type FormEvent } from "react";
-import { BookOpenText, Check, Folder, KeyRound, Pencil, Plus, Search, ShieldCheck, Trash2 } from "lucide-react";
+import { BookOpenText, Check, Folder, KeyRound, MessageSquare, Pencil, Plus, Search, ShieldCheck, Trash2 } from "lucide-react";
 import { Button } from "./ui/button";
 import { Dialog, Field, Section } from "./common";
-import { newRole, resourceSummary, type AccessRole, type AccessState } from "../lib/access";
+import { boardAccessSummary, newRole, resourceSummary, type AccessRole, type AccessState } from "../lib/access";
 import { grantableProjects, type Project } from "../lib/projects";
 
 type Resource = { id: string; name: string; summary: string; project_id?: string };
@@ -105,6 +105,35 @@ function ProjectPicker({ projects, role, skills, credentials, onChange }: { proj
   );
 }
 
+function BoardPermissionPicker({ role, onChange }: { role: AccessRole; onChange: (role: AccessRole) => void }) {
+  const read = role.scopes.includes("board:read");
+  const write = role.scopes.includes("board:write");
+  const level = write ? "write" : read ? "read" : "none";
+  function setLevel(next: string) {
+    const scopes = role.scopes.filter((scope) => !scope.startsWith("board:"));
+    if (next !== "none") scopes.push("board:read");
+    if (next === "write") scopes.push("board:write");
+    onChange({ ...role, scopes });
+  }
+  return (
+    <fieldset className="resourcePicker">
+      <legend><MessageSquare size={14} />Message board</legend>
+      <div className="segmented segmentedFull" role="radiogroup" aria-label="Message board permission">
+        {[["none", "No access"], ["read", "Read"], ["write", "Read & post"]].map(([value, label]) => (
+          <button type="button" role="radio" key={value} aria-checked={level === value} aria-pressed={level === value} onClick={() => setLevel(value)}>{label}</button>
+        ))}
+      </div>
+      <p className="fieldHint">
+        {level === "none"
+          ? "Hidden from members with this role."
+          : level === "read"
+            ? "Members can read workspace-wide and granted-project threads and mark them read."
+            : "Members can create threads, reply, claim, and resolve. Only the workspace owner can delete threads."}
+      </p>
+    </fieldset>
+  );
+}
+
 export function AccessRoles({ state, skills, credentials, projects, onSave, onDelete }: Props) {
   const [draft, setDraft] = useState<AccessRole | null>(null);
   const [busy, setBusy] = useState(false);
@@ -145,6 +174,7 @@ export function AccessRoles({ state, skills, credentials, projects, onSave, onDe
               <span className="roleGrants">
                 <span><BookOpenText size={12} />{resourceSummary(role, "skills")}</span>
                 <span><KeyRound size={12} />{resourceSummary(role, "credentials")}</span>
+                <span><MessageSquare size={12} />{boardAccessSummary(role)}</span>
               </span>
             </div>
             {role.id !== "full" ? (
@@ -176,6 +206,7 @@ export function AccessRoles({ state, skills, credentials, projects, onSave, onDe
               <ResourcePicker kind="skills" resources={grantableSkills} role={draft} projectNames={projectNames} onChange={setDraft} />
               <ResourcePicker kind="credentials" resources={grantableCredentials} role={draft} projectNames={projectNames} onChange={setDraft} />
             </div>
+            <BoardPermissionPicker role={draft} onChange={setDraft} />
             <fieldset className="resourcePicker">
               <legend><KeyRound size={14} />API key management</legend>
               <p className="fieldHint">Members can always create personal keys within their role. Also allow, on other workspace keys:</p>
@@ -185,7 +216,7 @@ export function AccessRoles({ state, skills, credentials, projects, onSave, onDe
             </fieldset>
             {error ? <p className="inlineError" role="alert">{error}</p> : null}
             <div className="roleSaveBar">
-              <div><strong>Preview</strong><span>{resourceSummary(draft, "skills")} · {resourceSummary(draft, "credentials")}</span></div>
+              <div><strong>Preview</strong><span>{resourceSummary(draft, "skills")} · {resourceSummary(draft, "credentials")} · {boardAccessSummary(draft)}</span></div>
               <Button type="button" variant="ghost" disabled={busy} onClick={() => setDraft(null)}>Cancel</Button>
               <Button type="submit" variant="default" disabled={busy || !draft.name.trim()}><Check size={14} />{busy ? "Saving…" : "Save role"}</Button>
             </div>

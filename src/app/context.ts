@@ -2,7 +2,7 @@ import { createContext, useContext } from "react";
 import type { AccessState } from "../lib/access";
 import type { Project } from "../lib/projects";
 import type {
-  APIKeyRecord, CLIAuthRequest, CredentialMeta, InvitationLoad, MeResult, SkillMeta, SkillRow, TeamMember, WorkspaceInvitation, WorkspaceRecord,
+  APIKeyRecord, BoardPollResult, BoardThreadSummary, CLIAuthRequest, CredentialMeta, InvitationLoad, MeResult, SkillMeta, SkillRow, TeamMember, WorkspaceInvitation, WorkspaceRecord,
 } from "../lib/types";
 import type { VaultTab } from "../lib/vault-state";
 
@@ -43,6 +43,19 @@ export type Vault = {
   changeVaultTab: (tab: VaultTab) => void;
   selectSkill: (id: string) => void;
   selectedSkillID: string;
+
+  // Agent Message Board (hidden when backend does not support board.poll or
+  // caller lacks board:read).
+  boardSupported: boolean;
+  boardUnreadCount: number;
+  boardOpenHandoffs: number;
+  boardPoll: BoardPollResult | null;
+  boardThreads: BoardThreadSummary[];
+  boardReload: () => void;
+  selectedBoardThreadID: string;
+  selectBoardThread: (id: string) => void;
+  openBoardComposer: () => void;
+  boardComposeRequest: number;
 
   theme: ColorTheme;
   toggleTheme: () => void;

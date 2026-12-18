@@ -149,7 +149,7 @@ describe("roles and per-item grants", () => {
 
   it("allows full owner API keys to manage roles and team while blocking narrow and member keys", async () => {
     const f = await fixture();
-    const fullScopes = ["skills:read", "skills:write", "credentials:read", "credentials:write", "keys:read", "keys:revoke"];
+    const fullScopes = ["skills:read", "skills:write", "credentials:read", "credentials:write", "keys:read", "keys:revoke", "board:read", "board:write"];
     const ownerFull = await ok("apiKeys.create", { sessionToken: f.owner, name: "Owner CLI", scopes: fullScopes });
     const ownerNarrow = await ok("apiKeys.create", { sessionToken: f.owner, name: "Owner CI", scopes: ["skills:read", "keys:read"] });
     const ownerReadOnly = await ok("apiKeys.create", { sessionToken: f.owner, name: "Owner RO", scopes: ["skills:read"] });

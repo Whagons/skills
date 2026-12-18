@@ -5,6 +5,7 @@
 import { DurableObject } from "cloudflare:workers";
 // Plain JS module shared with the migration CLI (types in lib.d.mts).
 import { BUNDLE_FORMAT, TABLES, bundleStats, canonicalTable, transformExport } from "../../tools/migrate/lib.mjs";
+import { pruneBoardThreads } from "./board";
 import { Ctx, LIMITS, type Env, type Meta } from "./context";
 import { decryptSecret, encryptSecret, storedFormat } from "./crypto";
 import { FUNCTIONS, countWords } from "./functions";
@@ -101,6 +102,9 @@ export class Vault extends DurableObject<Env> {
       const now = nowISO();
       this.ctx.storage.sql.exec("delete from skill_sessions where expires_at < ?", addMs(now, -7 * DAY_MS));
       this.ctx.storage.sql.exec("delete from audit_events where at < ?", addMs(now, -AUDIT_RETENTION_DAYS * DAY_MS));
+      this.ctx.storage.transactionSync(() => {
+        pruneBoardThreads(this.ctx.storage.sql, now);
+      });
     });
     await this.ctx.storage.setAlarm(Date.now() + DAY_MS);
   }

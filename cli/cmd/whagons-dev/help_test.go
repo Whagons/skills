@@ -15,15 +15,26 @@ func captureStdout(t *testing.T, fn func() error) (string, error) {
 		t.Fatal(err)
 	}
 	os.Stdout = writer
+	// Drain the pipe concurrently so outputs larger than Windows' 4 KiB pipe
+	// buffer (such as "whagons-dev help all") never deadlock the writer.
+	type readResult struct {
+		data []byte
+		err  error
+	}
+	done := make(chan readResult, 1)
+	go func() {
+		data, readErr := io.ReadAll(reader)
+		done <- readResult{data: data, err: readErr}
+	}()
 	callErr := fn()
 	_ = writer.Close()
 	os.Stdout = original
-	output, readErr := io.ReadAll(reader)
+	res := <-done
 	_ = reader.Close()
-	if readErr != nil {
-		t.Fatal(readErr)
+	if res.err != nil {
+		t.Fatal(res.err)
 	}
-	return string(output), callErr
+	return string(res.data), callErr
 }
 
 func requireHelpText(t *testing.T, output string, values ...string) {
@@ -50,6 +61,7 @@ func TestRootHelpExplainsTheCLIAndQuickStart(t *testing.T) {
 		"whagons-dev help <topic>",
 		"whagons-dev skills report",
 		"projects",
+		"board",
 	)
 }
 
@@ -67,6 +79,12 @@ func TestHelpRoutesBeforeAuthentication(t *testing.T) {
 		{[]string{"skills", "install", "--help"}, []string{"whagons-dev skills install", "Does not overwrite"}},
 		{[]string{"setup", "--help"}, []string{"whagons-dev setup", "--no-startup", "--no-auto-update"}},
 		{[]string{"credentials", "exec", "--help"}, []string{"credentials exec", "--via file|stdin|env", "WHAGONS_CREDENTIAL_FILE"}},
+		{[]string{"board"}, []string{"BOARD COMMANDS", "board inbox", "board post", "board hook"}},
+		{[]string{"msg"}, []string{"BOARD COMMANDS", "board inbox", "board reply", "board watch"}},
+		{[]string{"msg", "help"}, []string{"BOARD COMMANDS", "board claim", "board directory"}},
+		{[]string{"board", "post", "--help"}, []string{"BOARD COMMANDS", "--to TARGET", "--body-file"}},
+		{[]string{"msg", "inbox", "--help"}, []string{"BOARD COMMANDS", "--cached", "--no-git"}},
+		{[]string{"help", "msg"}, []string{"BOARD COMMANDS", "board whoami"}},
 	}
 	for _, test := range cases {
 		t.Run(strings.Join(test.args, "_"), func(t *testing.T) {
@@ -93,7 +111,10 @@ func TestFullReferenceListsEveryPublicCommand(t *testing.T) {
 		"api-keys revoke", "roles list", "roles show", "roles create", "roles grant",
 		"roles revoke", "roles delete", "team list", "team invite", "team assign",
 		"team remove", "credentials list", "credentials set", "credentials delete",
-		"credentials exec", "version", "help",
+		"credentials exec", "board inbox", "board list", "board show", "board post",
+		"board reply", "board claim", "board release", "board resolve", "board reopen",
+		"board archive", "board ack", "board watch", "board hook", "board whoami",
+		"board directory", "version", "help",
 	} {
 		requireHelpText(t, output, "whagons-dev "+command)
 	}

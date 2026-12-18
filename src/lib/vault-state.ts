@@ -1,7 +1,8 @@
-export type VaultTab = "skills" | "apiKeys" | "credentials" | "team" | "accessLog" | "settings";
+export type VaultTab = "skills" | "board" | "apiKeys" | "credentials" | "team" | "accessLog" | "settings";
 
 const tabQueryValue: Record<VaultTab, string> = {
   skills: "skills",
+  board: "board",
   apiKeys: "api-keys",
   credentials: "credentials",
   team: "team",
@@ -39,6 +40,18 @@ export function vaultURLForTab(input: string | URL, tab: VaultTab) {
 export function vaultURLForSkill(input: string | URL, skillID: string) {
   const url = currentURL(input);
   url.hash = skillID;
+  return relativeURL(url);
+}
+
+export function readBoardThreadHash(input: string | URL): string {
+  const raw = decodeURIComponent(currentURL(input).hash.replace(/^#/, ""));
+  return /^thr_[a-zA-Z0-9_-]+$/.test(raw) ? raw : "";
+}
+
+export function vaultURLForBoardThread(input: string | URL, threadID: string) {
+  const url = currentURL(input);
+  url.searchParams.set("tab", tabQueryValue.board);
+  url.hash = threadID;
   return relativeURL(url);
 }
 

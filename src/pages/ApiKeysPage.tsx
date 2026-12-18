@@ -8,12 +8,14 @@ import { agentSetupInstructions } from "../app/agent-setup";
 import { formatDate, timeAgo } from "../lib/format";
 import type { APIKeyRecord, CreateAPIKeyResult } from "../lib/types";
 
-const readOnlyScopes = ["skills:read"];
+const readOnlyScopes = ["skills:read", "board:read", "board:write"];
 const scopeLabels: [string, string][] = [
   ["skills:read", "Read approved skills"],
   ["skills:write", "Upload skills for review"],
   ["credentials:read", "Use credentials"],
   ["credentials:write", "Manage credentials"],
+  ["board:read", "Read message board"],
+  ["board:write", "Post & claim board threads"],
   ["keys:read", "List API keys"],
   ["keys:revoke", "Revoke other keys"],
 ];
@@ -57,7 +59,16 @@ export function ApiKeysPage() {
   }
 
   function toggleAPIKeyScope(scope: string) {
-    setAPIKeyScopes((current) => current.includes(scope) ? current.filter((item) => item !== scope) : [...current, scope]);
+    setAPIKeyScopes((current) => {
+      if (current.includes(scope)) {
+        const next = current.filter((item) => item !== scope);
+        return scope === "board:read" ? next.filter((item) => item !== "board:write") : next;
+      }
+      if (scope === "board:write" && !current.includes("board:read")) {
+        return [...current, "board:read", "board:write"];
+      }
+      return [...current, scope];
+    });
   }
 
   async function revoke(key: APIKeyRecord) {

@@ -132,6 +132,110 @@ export const MIGRATIONS: string[][] = [
       primary key (workspace_owner_id, key))`,
     ...backfillStatements(),
   ],
+  // v3: agent message board tables and idempotent backfill of board scopes
+  // onto existing active API keys and custom access roles.
+  [
+    `create table board_threads (
+      id text primary key,
+      workspace_owner_id text not null,
+      project_id text not null default '',
+      subject text not null,
+      kind text not null default 'handoff',
+      status text not null default 'open',
+      priority text not null default 'normal',
+      repo text not null default '',
+      branch text not null default '',
+      pr_url text not null default '',
+      skill_name text not null default '',
+      author_id text not null,
+      author_email text not null,
+      author_via text not null,
+      author_key_id text not null default '',
+      author_key_name text not null default '',
+      author_agent text not null default '',
+      claimed_by_id text not null default '',
+      claimed_by_email text not null default '',
+      claimed_by_key_id text not null default '',
+      claimed_by_key_name text not null default '',
+      claimed_by_agent text not null default '',
+      claimed_at text,
+      claim_expires_at text,
+      resolved_by text not null default '',
+      resolved_at text,
+      resolution_note text not null default '',
+      message_count integer not null default 1,
+      last_message_id text not null default '',
+      last_message_at text not null,
+      last_message_author text not null default '',
+      last_message_preview text not null default '',
+      seq integer not null default 0,
+      created_at text not null,
+      updated_at text not null)`,
+    `create index board_threads_by_workspace_seq on board_threads(workspace_owner_id, seq)`,
+    `create index board_threads_by_workspace_status_last on board_threads(workspace_owner_id, status, last_message_at desc)`,
+    `create index board_threads_by_workspace_project on board_threads(workspace_owner_id, project_id, status)`,
+    `create index board_threads_by_workspace_repo on board_threads(workspace_owner_id, repo, status)`,
+    `create table board_messages (
+      id text primary key,
+      workspace_owner_id text not null,
+      thread_id text not null,
+      reply_to_id text not null default '',
+      kind text not null default 'message',
+      body text not null,
+      author_id text not null,
+      author_email text not null,
+      author_via text not null,
+      author_key_id text not null default '',
+      author_key_name text not null default '',
+      author_agent text not null default '',
+      return_repo text not null default '',
+      return_branch text not null default '',
+      return_ref text not null default '',
+      seq integer not null,
+      created_at text not null)`,
+    `create index board_messages_by_thread on board_messages(workspace_owner_id, thread_id, seq)`,
+    `create index board_messages_by_author_at on board_messages(workspace_owner_id, author_id, created_at)`,
+    `create index board_messages_by_key_thread_at on board_messages(workspace_owner_id, author_key_id, thread_id, created_at)`,
+    `create table board_thread_targets (
+      workspace_owner_id text not null,
+      thread_id text not null,
+      kind text not null,
+      target_value text not null,
+      display_label text not null default '',
+      added_by_id text not null default '',
+      added_at text not null,
+      primary key (thread_id, kind, target_value))`,
+    `create index board_thread_targets_lookup on board_thread_targets(workspace_owner_id, kind, target_value, thread_id)`,
+    `create table board_reads (
+      workspace_owner_id text not null,
+      reader_key text not null,
+      thread_id text not null,
+      last_read_seq integer not null,
+      read_at text not null,
+      primary key (workspace_owner_id, reader_key, thread_id))`,
+    `create index board_reads_by_thread on board_reads(workspace_owner_id, thread_id)`,
+    `update skill_api_keys
+      set scopes = case when trim(scopes) = '' then 'board:read' else scopes || ',board:read' end
+      where revoked_at is null and (expires_at is null or expires_at > ${NOW})
+        and ((',' || replace(scopes, ' ', '') || ',') like '%,skills:read,%'
+          or (',' || replace(scopes, ' ', '') || ',') like '%,skills:write,%')
+        and (',' || replace(scopes, ' ', '') || ',') not like '%,board:read,%'`,
+    `update skill_api_keys
+      set scopes = case when trim(scopes) = '' then 'board:write' else scopes || ',board:write' end
+      where revoked_at is null and (expires_at is null or expires_at > ${NOW})
+        and (',' || replace(scopes, ' ', '') || ',') like '%,skills:write,%'
+        and (',' || replace(scopes, ' ', '') || ',') not like '%,board:write,%'`,
+    `update skill_access_roles
+      set policy = json_insert(policy, '$.scopes[#]', 'board:read')
+      where json_valid(policy) and json_type(policy, '$.scopes') = 'array'
+        and exists (select 1 from json_each(policy, '$.scopes') where value in ('skills:read', 'skills:write'))
+        and not exists (select 1 from json_each(policy, '$.scopes') where value = 'board:read')`,
+    `update skill_access_roles
+      set policy = json_insert(policy, '$.scopes[#]', 'board:write')
+      where json_valid(policy) and json_type(policy, '$.scopes') = 'array'
+        and exists (select 1 from json_each(policy, '$.scopes') where value = 'skills:write')
+        and not exists (select 1 from json_each(policy, '$.scopes') where value = 'board:write')`,
+  ],
 ];
 
 // Tables carried in import/export bundles, plus the derived columns the vault
@@ -144,4 +248,7 @@ export const DATA_TABLES = [
 // Tables added after the Gonvex bundle format. Exports carry them under
 // bundle.vault so backups keep projects, grants, feedback and settings;
 // imports without them are backfilled (backfillStatements).
-export const VAULT_TABLES = ["skill_projects", "skill_access_role_grants", "skill_feedback", "skill_workspace_settings"] as const;
+export const VAULT_TABLES = [
+  "skill_projects", "skill_access_role_grants", "skill_feedback", "skill_workspace_settings",
+  "board_threads", "board_messages", "board_thread_targets", "board_reads",
+] as const;
