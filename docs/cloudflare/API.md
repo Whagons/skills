@@ -22,8 +22,10 @@ Content-Type: application/json
     by `whagons-dev auth login`.
   * Every other function takes a browser **session token** (`skv_sess_…`)
     from `auth.login`, except the dual-auth functions (`projects.list`,
-    `skills.move`, `credentials.move`, `feedback.*`), which also accept an
-    API key in the same header.
+    `skills.move`, `credentials.move`, `feedback.*`, `access.state`,
+    `access.saveRole`, `access.deleteRole`, `access.assignRole`, `team.list`,
+    `team.invite`, `team.remove`), which also accept an API key in the same
+    header.
   * A body containing `apiKey` or `sessionToken` is rejected with 400.
 * **Method:** only `POST`. Credentials never go in URLs.
 
@@ -156,13 +158,13 @@ Applies to every skill write (`skills.save`, `agent.skills.upload`) and to
 | `auth.logout` | — | Revokes the session. |
 | `auth.me`, `auth.workspaces` | — | Identity and the workspaces the account can use. |
 | `auth.switchWorkspace` | `workspace_id` | |
-| `team.list`, `team.invite` (`email`, `role_id`), `team.remove` (`id`) | | Invite and remove are owner only. Removal revokes the member's sessions and every key they created. |
+| `team.list`, `team.invite` (`email`, `role_id`), `team.remove` (`id`) | | Dual-auth (session or API key). `team.list` with a key needs `keys:read`. Invite and remove are owner only (and require a full-access owner key via API key). Removal revokes the member's sessions and every key they created. |
 | `team.invitations.list`, `.accept` (`id`), `.reject` (`id`) | | For the signed-in account's own invitations. |
 | `skills.list`, `skills.get` (`id`/`name`), `skills.save`, `skills.approve` (`id`), `skills.delete` (`id`) | | Approve and delete are owner only. `skills.save` takes the same `project` and `resolves` arguments as `agent.skills.upload`. |
 | `apiKeys.list`, `apiKeys.create` (`name`, `scopes`, `expires_in_days`, `never_expires`), `apiKeys.revoke` (`id`) | | The plaintext key is returned once by `create`. |
 | `credentials.list`, `credentials.get` (`id`/`name`), `credentials.save`, `credentials.delete` (`id`) | | `get` is audited. |
-| `access.snapshot`, `access.state`, `access.vault` | — | Role state; the role-filtered vault for members. |
-| `access.saveRole` (`role`), `access.deleteRole` (`id`), `access.assignRole` (`id`, `role_id`) | | Owner only. `role.project_ids` grants whole projects. |
+| `access.snapshot`, `access.state`, `access.vault` | — | Role state; the role-filtered vault for members. `access.state` is dual-auth (session or API key); owner keys with `keys:read` also receive `roles` and `assignments`. |
+| `access.saveRole` (`role`), `access.deleteRole` (`id`), `access.assignRole` (`id`, `role_id`) | | Dual-auth, owner only (full-access owner key when called with an API key). `role.project_ids` grants whole projects. |
 | `settings.get`, `settings.save` (`banned_terms: string[]`) | | Owner only. Returns `{banned_terms}`. At most 200 terms of up to 100 characters; duplicates (case-insensitive) are dropped. |
 | `skills.sync`, `apiKeys.sync`, `credentials.sync`, `team.membersSync`, `team.invitationsSync` | `ownerId` | Owner-only collections; the UI polls them. No secret columns. |
 | `audit.list` | optional `limit` (≤ 500), `before` (ISO time) | Owner only. Every audit event, newest first. |

@@ -146,4 +146,55 @@ describe("roles and per-item grants", () => {
     expect(Date.parse(year.record.expires_at) - Date.now()).toBeGreaterThan(364 * 86400e3);
     await fails("apiKeys.create", { sessionToken: f.owner, expires_in_days: 366 }, "api keys may expire at most 365 days from creation");
   });
+
+  it("allows full owner API keys to manage roles and team while blocking narrow and member keys", async () => {
+    const f = await fixture();
+    const fullScopes = ["skills:read", "skills:write", "credentials:read", "credentials:write", "keys:read", "keys:revoke"];
+    const ownerFull = await ok("apiKeys.create", { sessionToken: f.owner, name: "Owner CLI", scopes: fullScopes });
+    const ownerNarrow = await ok("apiKeys.create", { sessionToken: f.owner, name: "Owner CI", scopes: ["skills:read", "keys:read"] });
+    const ownerReadOnly = await ok("apiKeys.create", { sessionToken: f.owner, name: "Owner RO", scopes: ["skills:read"] });
+
+    // Owner full key can list team, inspect roles, create/edit/assign/delete roles, and invite/remove.
+    const teamList = await ok("team.list", { apiKey: ownerFull.apiKey });
+    expect(teamList.map((m: any) => m.email)).toEqual(["member@fixtures.invalid"]);
+    const state = await ok("access.state", { apiKey: ownerFull.apiKey });
+    expect(state.roles.map((r: any) => r.id)).toEqual(["full", f.role.id]);
+    expect(state.assignments[f.membership]).toBe(f.role.id);
+
+    const created = await ok("access.saveRole", {
+      apiKey: ownerFull.apiKey,
+      role: { name: "Ops", scopes: ["skills:read", "credentials:read"], skill_ids: [f.forbidden.id], credential_ids: [f.secretForbidden.id] },
+    });
+    await ok("access.assignRole", { apiKey: ownerFull.apiKey, id: f.membership, role_id: created.id });
+    expect((await ok("agent.credentials.get", { apiKey: f.key.apiKey, name: "forbidden-secret" })).value).toBe("fixture-secret-2");
+
+    const invite = await ok("team.invite", { apiKey: ownerFull.apiKey, email: "cli-guest@fixtures.invalid", role_id: created.id });
+    expect(invite.status).toBe("pending");
+    expect(await ok("team.remove", { apiKey: ownerFull.apiKey, id: invite.id })).toEqual({ deleted: true });
+
+    await ok("access.assignRole", { apiKey: ownerFull.apiKey, id: f.membership, role_id: f.role.id });
+    expect(await ok("access.deleteRole", { apiKey: ownerFull.apiKey, id: created.id })).toEqual({ deleted: true });
+
+    // Narrow owner keys cannot mutate roles/team; without keys:read they cannot enumerate them.
+    await fails("access.saveRole", { apiKey: ownerNarrow.apiKey, role: { name: "Nope", scopes: ["skills:read"] } }, "full-access owner key");
+    await fails("access.assignRole", { apiKey: ownerNarrow.apiKey, id: f.membership, role_id: "full" }, "full-access owner key");
+    await fails("access.deleteRole", { apiKey: ownerNarrow.apiKey, id: f.role.id }, "full-access owner key");
+    await fails("team.invite", { apiKey: ownerNarrow.apiKey, email: "x@fixtures.invalid", role_id: "full" }, "full-access owner key");
+    await fails("team.remove", { apiKey: ownerNarrow.apiKey, id: f.membership }, "full-access owner key");
+    await fails("team.list", { apiKey: ownerReadOnly.apiKey }, "your role does not allow this action");
+    const roState = await ok("access.state", { apiKey: ownerReadOnly.apiKey });
+    expect(roState.roles).toEqual([]);
+    expect(roState.assignments).toEqual({});
+
+    // Member keys (even with Full access role) see only their own role and cannot mutate.
+    await ok("access.assignRole", { apiKey: ownerFull.apiKey, id: f.membership, role_id: "full" });
+    const memberFull = await ok("apiKeys.create", { sessionToken: f.member, name: "Member Full", scopes: fullScopes });
+    const memberState = await ok("access.state", { apiKey: memberFull.apiKey });
+    expect(memberState.roles).toEqual([]);
+    expect(memberState.role.id).toBe("full");
+    await fails("access.saveRole", { apiKey: memberFull.apiKey, role: { name: "Nope", scopes: ["skills:read"] } }, "only the workspace owner can manage roles");
+    await fails("access.assignRole", { apiKey: memberFull.apiKey, id: f.membership, role_id: f.role.id }, "only the workspace owner can assign roles");
+    await fails("team.invite", { apiKey: memberFull.apiKey, email: "x@fixtures.invalid", role_id: "full" }, "only the workspace owner can invite members");
+    await fails("team.remove", { apiKey: memberFull.apiKey, id: f.membership }, "only the workspace owner can remove members");
+  });
 });

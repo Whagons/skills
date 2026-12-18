@@ -3,7 +3,7 @@
 // strings. See docs/cloudflare/DESIGN.md §2.2 and §4.4.
 
 import {
-  Ctx, DEFAULT_GOOGLE_CLIENT_ID, LIMITS, PENDING_ERROR, SCOPES, type Access, type AccessRole, type Caller, type Identity, type Item, type Row,
+  ALL_SCOPES, Ctx, DEFAULT_GOOGLE_CLIENT_ID, LIMITS, PENDING_ERROR, SCOPES, type Access, type AccessRole, type Caller, type Identity, type Item, type Row,
   allows, callerAny, callerRole, ensureProjects, fullAccess, identityAllowed, identityRole, isOwner, normalizeScopes, parseRole,
   randomProjectID, readRole, requireAccess, roleAllows, roleGrants, scopedID, verifyAPIKey, verifySession, verifySessionIdentity,
 } from "./context";
@@ -623,13 +623,24 @@ function requireOwner(identity: Identity, message: string) {
   if (!isOwner(identity)) throw deny(message);
 }
 
+// Owner-only role and team mutations accept either an owner browser session or
+// a full-access owner API key (all scopes, never a narrow CI/read-only key).
+async function requireOwnerAccess(c: Ctx, args: Args, message: string): Promise<Caller> {
+  const caller = await callerAny(c, args);
+  requireOwner(caller.identity, message);
+  if (caller.key && !ALL_SCOPES.every((scope) => caller.role.scopes.includes(scope))) {
+    throw deny("managing roles and team via API key requires a full-access owner key");
+  }
+  return caller;
+}
+
 // ---------------------------------------------------------------------------
 // Access roles
 
-function accessState(c: Ctx, identity: Identity) {
-  const role = identityRole(c, identity);
+function accessState(c: Ctx, identity: Identity, effectiveRole?: AccessRole, includeAdmin = isOwner(identity)) {
+  const role = effectiveRole ?? identityRole(c, identity);
   const state = { role, roles: [] as AccessRole[], assignments: {} as Record<string, string> };
-  if (!isOwner(identity)) return state;
+  if (!includeAdmin) return state;
   state.roles.push(fullAccess());
   const grants = new Map<string, Array<{ kind: string; target_id: string }>>();
   for (const grant of c.all<{ role_id: string; kind: string; target_id: string }>(
@@ -838,8 +849,10 @@ export const FUNCTIONS: Record<string, FunctionDef> = {
   } },
 
   "team.list": { kind: "query", handler: async (c, args) => {
-    const identity = await verifySessionIdentity(c, args.sessionToken);
+    const caller = await callerAny(c, args);
+    const identity = caller.identity;
     if (identity.pendingOnly) throw deny(PENDING_ERROR);
+    if (caller.key && !caller.role.scopes.includes(SCOPES.keysRead)) throw deny("your role does not allow this action");
     return c.all(
       `select id, email, created_at, status from (
          select id, email, created_at, 'active' as status from skill_workspace_members where workspace_owner_id = ?
@@ -852,8 +865,7 @@ export const FUNCTIONS: Record<string, FunctionDef> = {
   } },
 
   "team.invite": { kind: "mutation", handler: async (c, args) => {
-    const identity = await verifySessionIdentity(c, args.sessionToken);
-    requireOwner(identity, "only the workspace owner can invite members");
+    const { identity } = await requireOwnerAccess(c, args, "only the workspace owner can invite members");
     const roleID = s(args.role_id);
     if (!roleID) throw new VaultError("choose a role for this invitation");
     readRole(c, identity.workspaceID, roleID);
@@ -883,8 +895,7 @@ export const FUNCTIONS: Record<string, FunctionDef> = {
   } },
 
   "team.remove": { kind: "mutation", handler: async (c, args) => {
-    const identity = await verifySessionIdentity(c, args.sessionToken);
-    requireOwner(identity, "only the workspace owner can remove members");
+    const { identity } = await requireOwnerAccess(c, args, "only the workspace owner can remove members");
     const id = s(args.id).trim();
     if (!id) throw new VaultError("member id is required");
     const person = c.one<{ email: string; status: string }>(
@@ -1086,13 +1097,16 @@ export const FUNCTIONS: Record<string, FunctionDef> = {
     return { state, vault };
   } },
 
-  "access.state": { kind: "query", handler: async (c, args) => accessState(c, await verifySessionIdentity(c, args.sessionToken)) },
+  "access.state": { kind: "query", handler: async (c, args) => {
+    const caller = await callerAny(c, args);
+    const canListAdmin = caller.access.owner && (!caller.key || caller.role.scopes.includes(SCOPES.keysRead));
+    return accessState(c, caller.identity, caller.role, canListAdmin);
+  } },
 
   "access.vault": { kind: "query", handler: (c, args) => accessVault(c, args) },
 
   "access.saveRole": { kind: "mutation", handler: async (c, args) => {
-    const identity = await verifySessionIdentity(c, args.sessionToken);
-    requireOwner(identity, "only the workspace owner can manage roles");
+    const { identity } = await requireOwnerAccess(c, args, "only the workspace owner can manage roles");
     const workspace = identity.workspaceID;
     const input = (args.role ?? {}) as Partial<AccessRole>;
     const list = (value: unknown) => (Array.isArray(value) ? [...new Set(value.map(String))] : []);
@@ -1155,8 +1169,7 @@ export const FUNCTIONS: Record<string, FunctionDef> = {
   } },
 
   "access.deleteRole": { kind: "mutation", handler: async (c, args) => {
-    const identity = await verifySessionIdentity(c, args.sessionToken);
-    requireOwner(identity, "only the workspace owner can delete roles");
+    const { identity } = await requireOwnerAccess(c, args, "only the workspace owner can delete roles");
     const id = s(args.id);
     if (!id || id === "full") throw new VaultError("the built-in role cannot be deleted");
     const used = c.one(
@@ -1175,8 +1188,7 @@ export const FUNCTIONS: Record<string, FunctionDef> = {
   } },
 
   "access.assignRole": { kind: "mutation", handler: async (c, args) => {
-    const identity = await verifySessionIdentity(c, args.sessionToken);
-    requireOwner(identity, "only the workspace owner can assign roles");
+    const { identity } = await requireOwnerAccess(c, args, "only the workspace owner can assign roles");
     const roleID = s(args.role_id);
     if (!roleID) throw new VaultError("choose a role");
     readRole(c, identity.workspaceID, roleID);

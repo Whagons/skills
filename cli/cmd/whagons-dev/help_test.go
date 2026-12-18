@@ -90,7 +90,9 @@ func TestFullReferenceListsEveryPublicCommand(t *testing.T) {
 		"skills publish", "skills sync", "skills install", "skills update", "skills status",
 		"skills install-codex", "skills update-codex", "skills delete", "skills report",
 		"skills feedback", "skills resolve", "skills move", "projects list", "api-keys list",
-		"api-keys revoke", "credentials list", "credentials set", "credentials delete",
+		"api-keys revoke", "roles list", "roles show", "roles create", "roles grant",
+		"roles revoke", "roles delete", "team list", "team invite", "team assign",
+		"team remove", "credentials list", "credentials set", "credentials delete",
 		"credentials exec", "version", "help",
 	} {
 		requireHelpText(t, output, "whagons-dev "+command)
