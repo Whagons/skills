@@ -33,3 +33,7 @@ export function resourceSummary(role: AccessRole, kind: "skills" | "credentials"
   const scope = projects ? `${projects} ${projects === 1 ? "project" : "projects"}${count ? ` + ${items}` : ""}` : items;
   return `${scope}${role.scopes.includes(`${kind}:write`) ? " · can edit" : " · read only"}`;
 }
+export function boardAccessSummary(role: AccessRole) {
+  if (!role.scopes?.includes("board:read")) return "No board";
+  return role.scopes.includes("board:write") ? "Board · read & post" : "Board · read only";
+}

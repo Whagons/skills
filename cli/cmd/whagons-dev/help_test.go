@@ -50,6 +50,7 @@ func TestRootHelpExplainsTheCLIAndQuickStart(t *testing.T) {
 		"whagons-dev help <topic>",
 		"whagons-dev skills report",
 		"projects",
+		"board",
 	)
 }
 
@@ -67,6 +68,12 @@ func TestHelpRoutesBeforeAuthentication(t *testing.T) {
 		{[]string{"skills", "install", "--help"}, []string{"whagons-dev skills install", "Does not overwrite"}},
 		{[]string{"setup", "--help"}, []string{"whagons-dev setup", "--no-startup", "--no-auto-update"}},
 		{[]string{"credentials", "exec", "--help"}, []string{"credentials exec", "--via file|stdin|env", "WHAGONS_CREDENTIAL_FILE"}},
+		{[]string{"board"}, []string{"BOARD COMMANDS", "board inbox", "board post", "board hook"}},
+		{[]string{"msg"}, []string{"BOARD COMMANDS", "board inbox", "board reply", "board watch"}},
+		{[]string{"msg", "help"}, []string{"BOARD COMMANDS", "board claim", "board directory"}},
+		{[]string{"board", "post", "--help"}, []string{"BOARD COMMANDS", "--to TARGET", "--body-file"}},
+		{[]string{"msg", "inbox", "--help"}, []string{"BOARD COMMANDS", "--cached", "--no-git"}},
+		{[]string{"help", "msg"}, []string{"BOARD COMMANDS", "board whoami"}},
 	}
 	for _, test := range cases {
 		t.Run(strings.Join(test.args, "_"), func(t *testing.T) {
@@ -93,7 +100,10 @@ func TestFullReferenceListsEveryPublicCommand(t *testing.T) {
 		"api-keys revoke", "roles list", "roles show", "roles create", "roles grant",
 		"roles revoke", "roles delete", "team list", "team invite", "team assign",
 		"team remove", "credentials list", "credentials set", "credentials delete",
-		"credentials exec", "version", "help",
+		"credentials exec", "board inbox", "board list", "board show", "board post",
+		"board reply", "board claim", "board release", "board resolve", "board reopen",
+		"board archive", "board ack", "board watch", "board hook", "board whoami",
+		"board directory", "version", "help",
 	} {
 		requireHelpText(t, output, "whagons-dev "+command)
 	}

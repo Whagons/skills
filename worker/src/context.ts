@@ -29,6 +29,8 @@ export const SCOPES = {
   credentialsWrite: "credentials:write",
   keysRead: "keys:read",
   keysRevoke: "keys:revoke",
+  boardRead: "board:read",
+  boardWrite: "board:write",
 } as const;
 export const ALL_SCOPES: string[] = Object.values(SCOPES);
 
@@ -50,6 +52,14 @@ export const LIMITS = {
   maxFeedbackNote: 1000,
   feedbackPerHour: 30,
   inlineContentBytes: 1 << 20,
+  maxBoardSubjectChars: 200,
+  maxBoardBodyChars: 16_000,
+  maxBoardNoteChars: 1_000,
+  maxBoardTargetsPerThread: 16,
+  maxBoardMessagesPerThread: 200,
+  maxBoardActiveThreads: 1_000,
+  boardWritesPerHour: 60,
+  boardKeyThreadBurstPerMin: 10,
 };
 
 export type Meta = { ip: string; userAgent: string; ray: string };
@@ -251,7 +261,12 @@ export function fullAccess(): AccessRole {
     id: "full",
     name: "Full access",
     description: "All skills, credentials and API keys. Only the owner manages people and roles.",
-    scopes: [SCOPES.skillsRead, SCOPES.skillsWrite, SCOPES.credentialsRead, SCOPES.credentialsWrite, SCOPES.keysRead, SCOPES.keysRevoke],
+    scopes: [
+      SCOPES.skillsRead, SCOPES.skillsWrite,
+      SCOPES.credentialsRead, SCOPES.credentialsWrite,
+      SCOPES.keysRead, SCOPES.keysRevoke,
+      SCOPES.boardRead, SCOPES.boardWrite,
+    ],
     all_skills: true,
     skill_ids: [],
     all_credentials: true,

@@ -44,6 +44,9 @@ type Config struct {
 	AutoSelfUpdate      bool                `json:"autoSelfUpdate,omitempty"`
 	LastSelfUpdate      string              `json:"lastSelfUpdate,omitempty"`
 	GoBinary            string              `json:"goBinary,omitempty"`
+	BoardChannels       []string            `json:"boardChannels,omitempty"`
+	DefaultAgent        string              `json:"defaultAgent,omitempty"`
+	BoardPollDisabled   bool                `json:"boardPollDisabled,omitempty"`
 }
 
 func configWithAuthorization(config Config, apiKey, appURL, apiURL string) Config {
@@ -112,9 +115,28 @@ type Client struct {
 	http *http.Client
 }
 
+type exitCodeError struct {
+	code int
+	err  error
+}
+
+func (e *exitCodeError) Error() string { return e.err.Error() }
+func (e *exitCodeError) Unwrap() error { return e.err }
+
+type apiError struct {
+	StatusCode int
+	Message    string
+}
+
+func (e *apiError) Error() string { return e.Message }
+
 func main() {
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
+		var exitErr *exitCodeError
+		if errors.As(err, &exitErr) && exitErr.code != 0 {
+			os.Exit(exitErr.code)
+		}
 		os.Exit(1)
 	}
 }
@@ -179,6 +201,14 @@ func run(args []string) error {
 		return withClient(func(client *Client, apiKey string, _ Config) error {
 			return runCredentials(client, apiKey, command, rest)
 		})
+	case "board", "msg":
+		if isLocalBoardCommand(command, rest) {
+			config, _ := readConfig()
+			return runBoard(nil, "", config, command, rest)
+		}
+		return withClient(func(client *Client, apiKey string, config Config) error {
+			return runBoard(client, apiKey, config, command, rest)
+		})
 	default:
 		usage()
 		return fmt.Errorf("unknown command group: %s", group)
@@ -194,10 +224,11 @@ func runAuth(command string, args []string) error {
 	case "login":
 		fs := flag.NewFlagSet("auth login", flag.ContinueOnError)
 		appURL := fs.String("app-url", "", "vault app URL")
+		name := fs.String("name", "", "API key name for this machine (defaults to local hostname)")
 		if err := fs.Parse(args); err != nil {
 			return err
 		}
-		return browserLogin(*appURL)
+		return browserLogin(*appURL, *name)
 	case "status":
 		config, _ := readConfig()
 		apiKey := firstNonEmpty(envValue("API_KEY"), config.APIKey)
@@ -650,7 +681,7 @@ func withClient(fn func(*Client, string, Config) error) error {
 	apiKey := firstNonEmpty(envValue("API_KEY"), config.APIKey)
 	if apiKey == "" {
 		fmt.Fprintln(os.Stderr, "Not logged in — opening the Skills Vault in your browser to authorize this CLI...")
-		if err := browserLogin(""); err != nil {
+		if err := browserLogin("", ""); err != nil {
 			return fmt.Errorf("browser login failed: %w (or set WHAGONS_DEV_API_KEY)", err)
 		}
 		config, _ = readConfig()
@@ -748,10 +779,10 @@ func (c *Client) call(path string, args map[string]any, out any) error {
 		return fmt.Errorf("vault returned HTTP %d without a JSON body", resp.StatusCode)
 	}
 	if envelope.Error != nil {
-		return errors.New(*envelope.Error)
+		return &apiError{StatusCode: resp.StatusCode, Message: *envelope.Error}
 	}
 	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("vault returned HTTP %d", resp.StatusCode)
+		return &apiError{StatusCode: resp.StatusCode, Message: fmt.Sprintf("vault returned HTTP %d", resp.StatusCode)}
 	}
 	if out == nil || len(envelope.Result) == 0 {
 		return nil
@@ -775,7 +806,17 @@ type authCallbackPayload struct {
 	State  string `json:"state"`
 }
 
-func browserLogin(appURL string) error {
+func defaultCLIName() string {
+	if host, err := os.Hostname(); err == nil {
+		if trimmed := strings.TrimSpace(host); trimmed != "" {
+			return trimmed
+		}
+	}
+	return "Whagons Dev CLI"
+}
+
+func browserLogin(appURL, cliName string) error {
+	cliName = firstNonEmpty(strings.TrimSpace(cliName), defaultCLIName())
 	config, _ := readConfig()
 	appURL = firstNonEmpty(appURL, envValue("APP_URL"), config.AppURL, defaultAppURL)
 	trustedAppURL, trustedOrigin, err := validateAppURL(appURL)
@@ -872,7 +913,7 @@ func browserLogin(appURL string) error {
 	q := loginURL.Query()
 	q.Set("cli_callback", callback)
 	q.Set("cli_state", state)
-	q.Set("cli_name", "Whagons Dev CLI")
+	q.Set("cli_name", cliName)
 	loginURL.RawQuery = q.Encode()
 	fmt.Printf("Opening browser: %s\n", loginURL.String())
 	fmt.Println("Sign in with Google, then click \"Authorize CLI\" for one year of access.")

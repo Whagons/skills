@@ -119,6 +119,23 @@ cmp "$work/bundle/references/release.md" "$HOME/.gemini/config/skills/bundle/ref
 cli skills show agents bundle
 cmp "$work/bundle/references/release.md" "$HOME/.agents/skills/bundle/references/release.md"
 
+step "board: post handoff, inbox discovery, claim, reply --resolve, daemon cache & hook"
+owner_session="$(jq -r '.sessions | to_entries[0].value' "$work/material.json")"
+board_owner_key="$(curl -fsS -X POST "$url/api/apiKeys.create" \
+  -H "Authorization: Bearer $owner_session" -H 'content-type: application/json' \
+  -d '{"name":"E2E Board Owner","scopes":["skills:read","skills:write","credentials:read","credentials:write","keys:read","keys:revoke","board:read","board:write"]}' | jq -r '.result.apiKey')"
+[ -n "$board_owner_key" ] && [ "$board_owner_key" != "null" ] || fail "failed to mint board owner key"
+WHAGONS_DEV_API_KEY="$board_owner_key" cli board whoami --json | jq -e '.is_owner == true' >/dev/null || fail "board whoami"
+thread_id="$(WHAGONS_DEV_API_KEY="$board_owner_key" cli board post "E2E handoff" --to "key:E2E Board Owner" --kind handoff --priority high --repo whagons/skills --branch main --no-git --body "Check deploy pipeline." --json | jq -r '.thread.id')"
+[ -n "$thread_id" ] && [ "$thread_id" != "null" ] || fail "board post"
+WHAGONS_DEV_API_KEY="$board_owner_key" cli board inbox --no-git --json | jq -e --arg id "$thread_id" '.threads | any(.id == $id)' >/dev/null || fail "board inbox missing thread"
+WHAGONS_DEV_API_KEY="$board_owner_key" cli board claim "$thread_id" --json | jq -e '.thread.status == "claimed"' >/dev/null || fail "board claim"
+WHAGONS_DEV_API_KEY="$board_owner_key" cli board reply "$thread_id" --resolve --no-git --json "Pipeline verified." | jq -e '.thread.status == "resolved"' >/dev/null || fail "board reply --resolve"
+WHAGONS_DEV_API_KEY="$board_owner_key" cli daemon --once --no-self-update >/dev/null
+[ -f "$HOME/.whagons-dev/inbox/state.json" ] || fail "daemon did not write inbox cache"
+WHAGONS_DEV_API_KEY="$board_owner_key" cli board hook --no-git >/dev/null
+echo "board post, inbox, claim, reply --resolve, daemon cache and hook ok"
+
 step "daemon picks up a newly published skill (polls every 20s)"
 cli daemon --interval 60s --no-self-update >"$work/daemon.log" 2>&1 &
 pids+=($!)

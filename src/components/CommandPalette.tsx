@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { BookOpenText, Folder, FolderLock, History, KeyRound, Moon, Search, Settings2, Users, Vault as VaultIcon } from "lucide-react";
+import { BookOpenText, Folder, FolderLock, History, KeyRound, MessageSquare, MessageSquarePlus, Moon, Search, Settings2, Users, Vault as VaultIcon } from "lucide-react";
 import { useVault } from "../app/context";
+import { formatRoutingSummary } from "../lib/board";
 import type { VaultTab } from "../lib/vault-state";
 import { Kbd } from "./common";
 
-type Command = { id: string; group: string; label: string; hint?: string; icon: ReactNode; run: () => void };
+type Command = { id: string; group: string; label: string; hint?: string; keywords?: string; icon: ReactNode; run: () => void };
 
-// ⌘K: jump to any page, skill, credential or project.
+// ⌘K: jump to any page, board thread, skill, credential or project.
 export function CommandPalette({ onClose, showAccessLog }: { onClose: () => void; showAccessLog: boolean }) {
   const vault = useVault();
   const [query, setQuery] = useState("");
@@ -18,13 +19,33 @@ export function CommandPalette({ onClose, showAccessLog }: { onClose: () => void
     const go = (tab: VaultTab) => () => vault.changeVaultTab(tab);
     const pages: Command[] = [
       { id: "p-skills", group: "Pages", label: "Skills", icon: <BookOpenText size={14} />, run: go("skills") },
+      ...(vault.boardSupported ? [{ id: "p-board", group: "Pages", label: "Board", hint: vault.boardUnreadCount ? `${vault.boardUnreadCount} unread` : undefined, icon: <MessageSquare size={14} />, run: go("board") }] : []),
       { id: "p-credentials", group: "Pages", label: "Credentials", icon: <VaultIcon size={14} />, run: go("credentials") },
       { id: "p-keys", group: "Pages", label: "API keys", icon: <KeyRound size={14} />, run: go("apiKeys") },
       { id: "p-team", group: "Pages", label: "Team & access", icon: <Users size={14} />, run: go("team") },
       ...(showAccessLog ? [{ id: "p-log", group: "Pages", label: "Access log", icon: <History size={14} />, run: go("accessLog") }] : []),
       ...(vault.isWorkspaceOwner ? [{ id: "p-settings", group: "Pages", label: "Settings", icon: <Settings2 size={14} />, run: go("settings") }] : []),
+      ...(vault.boardSupported && vault.allowed("board:write") ? [{ id: "a-board-new", group: "Actions", label: "New board message", hint: "Post a handoff, question or request", icon: <MessageSquarePlus size={14} />, run: vault.openBoardComposer }] : []),
       { id: "a-theme", group: "Actions", label: `Switch to ${vault.theme === "dark" ? "light" : "dark"} theme`, icon: <Moon size={14} />, run: vault.toggleTheme },
     ];
+    const board: Command[] = vault.boardSupported ? vault.boardThreads.map((thread) => ({
+      id: `b-${thread.id}`,
+      group: "Board",
+      label: thread.subject,
+      hint: `${formatRoutingSummary(thread)}${thread.repo ? ` · ${thread.repo}` : ""}`,
+      keywords: [
+        thread.id,
+        thread.repo,
+        thread.branch,
+        thread.author.email,
+        thread.author.key_name,
+        thread.kind,
+        thread.status,
+        ...thread.targets.map((target) => `${target.kind}:${target.value} ${target.label}`),
+      ].filter(Boolean).join(" "),
+      icon: <MessageSquare size={14} />,
+      run: () => { vault.setProjectFilter(""); vault.selectBoardThread(thread.id); vault.changeVaultTab("board"); },
+    })) : [];
     const skills: Command[] = vault.skills.map((skill) => ({
       id: `s-${skill.id}`, group: "Skills", label: skill.name, hint: skill.summary, icon: <BookOpenText size={14} />,
       run: () => { vault.setProjectFilter(""); vault.selectSkill(skill.id); vault.changeVaultTab("skills"); },
@@ -36,18 +57,29 @@ export function CommandPalette({ onClose, showAccessLog }: { onClose: () => void
     const projects: Command[] = (vault.projects ?? []).map((project) => ({
       id: `pr-${project.id}`, group: "Projects", label: project.name, hint: project.personal ? "Private" : undefined,
       icon: project.personal ? <FolderLock size={14} /> : <Folder size={14} />,
-      run: () => { vault.setProjectFilter(project.id); if (vault.activeTab !== "skills" && vault.activeTab !== "credentials") vault.changeVaultTab("skills"); },
+      run: () => { vault.setProjectFilter(project.id); if (vault.activeTab !== "skills" && vault.activeTab !== "credentials" && vault.activeTab !== "board") vault.changeVaultTab("skills"); },
     }));
-    return [...pages, ...projects, ...skills, ...credentials];
+    return [...pages, ...board, ...projects, ...skills, ...credentials];
   }, [vault, showAccessLog]);
 
   const results = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    if (!needle) return commands.filter((command) => command.group !== "Credentials" && command.group !== "Skills").concat(commands.filter((command) => command.group === "Skills").slice(0, 6));
+    if (!needle) {
+      return commands
+        .filter((command) => command.group !== "Credentials" && command.group !== "Skills" && command.group !== "Board")
+        .concat(commands.filter((command) => command.group === "Board").slice(0, 4))
+        .concat(commands.filter((command) => command.group === "Skills").slice(0, 6));
+    }
     return commands
       .map((command) => {
         const label = command.label.toLowerCase();
-        const score = label.startsWith(needle) ? 0 : label.includes(needle) ? 1 : (command.hint ?? "").toLowerCase().includes(needle) ? 2 : -1;
+        const score = label.startsWith(needle)
+          ? 0
+          : label.includes(needle)
+            ? 1
+            : (command.hint ?? "").toLowerCase().includes(needle) || (command.keywords ?? "").toLowerCase().includes(needle)
+              ? 2
+              : -1;
         return { command, score };
       })
       .filter((item) => item.score >= 0)
@@ -77,7 +109,7 @@ export function CommandPalette({ onClose, showAccessLog }: { onClose: () => void
           <input
             ref={input}
             value={query}
-            placeholder="Search skills, credentials, projects, pages…"
+            placeholder={vault.boardSupported ? "Search skills, board, credentials, projects, pages…" : "Search skills, credentials, projects, pages…"}
             aria-label="Search"
             role="combobox"
             aria-expanded="true"

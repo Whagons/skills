@@ -4,8 +4,15 @@
 // publish gate) and may be missing on older ones.
 
 import type {
+  BoardActor, BoardClaim, BoardDirectory, BoardKind, BoardListResult, BoardMessage, BoardPollResult, BoardPriority,
+  BoardStatus, BoardTarget, BoardTargetKind, BoardThreadSummary, BoardWhoami,
   CredentialSyncRow, CredentialMeta as WorkerCredentialMeta, SavedSkill as WorkerSavedSkill, SkillSyncRow,
 } from "../../shared/vault-api.ts";
+
+export type {
+  BoardActor, BoardClaim, BoardDirectory, BoardKind, BoardListResult, BoardMessage, BoardPollResult, BoardPriority,
+  BoardStatus, BoardTarget, BoardTargetKind, BoardThreadSummary, BoardWhoami,
+};
 
 // What the UI renders for a skill. open_feedback is null when the backend
 // does not count feedback (the retired Gonvex backend).

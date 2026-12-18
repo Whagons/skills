@@ -48,12 +48,15 @@ export function useOptionalQuery<T>(ref: FunctionRef, args: Record<string, unkno
         }
         setState((previous) => ({ key, status: "error", data: previous.key === key ? previous.data : undefined, error: errorMessage(error) }));
       }
-      if (!cancelled && pollMs > 0) timer = setTimeout(load, document.visibilityState === "visible" ? pollMs : pollMs * 4);
+      if (!cancelled && pollMs > 0) timer = setTimeout(load, document.visibilityState === "visible" ? pollMs : pollMs * 6);
     };
     void load();
+    const onVisible = () => { if (document.visibilityState === "visible") void load(); };
+    if (pollMs > 0) document.addEventListener("visibilitychange", onVisible);
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      if (pollMs > 0) document.removeEventListener("visibilitychange", onVisible);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, ref.path, key, tick, pollMs]);

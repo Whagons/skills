@@ -6,7 +6,7 @@ import (
 )
 
 var helpGroups = map[string]bool{
-	"auth": true, "skills": true, "api-keys": true, "credentials": true, "startup": true, "projects": true, "roles": true, "team": true,
+	"auth": true, "skills": true, "api-keys": true, "credentials": true, "startup": true, "projects": true, "roles": true, "team": true, "board": true, "msg": true,
 }
 
 // handleHelpRequest resolves help before command dispatch, so asking for help
@@ -46,6 +46,9 @@ func normalizeHelpTopic(parts []string) string {
 		if part = strings.ToLower(strings.TrimSpace(part)); part != "" {
 			clean = append(clean, part)
 		}
+	}
+	if len(clean) > 0 && clean[0] == "msg" {
+		clean[0] = "board"
 	}
 	topic := strings.Join(clean, " ")
 	switch topic {
@@ -98,6 +101,7 @@ SECRETS & ACCESS
   api-keys       List or revoke API keys
   roles          Inspect or manage access roles and grants
   team           List, invite, assign roles to, or remove team members
+  board          Async message board for developers and agents (alias: msg)
 
 CLI
   update         Update whagons-dev
@@ -117,7 +121,7 @@ user-owned skill directory.
 const helpTopics = `Available help topics
 
   setup  update  startup  daemon  auth  skills  projects  api-keys  credentials
-  roles  team  targets  environment  examples  version  all
+  roles  team  board  targets  environment  examples  version  all
 
 Use: whagons-dev help <topic>
      whagons-dev help <group> <command>
@@ -197,12 +201,13 @@ rename and delete projects in the Skills Vault (owner only).
 
 const authHelp = `AUTH COMMANDS
 
-  whagons-dev auth login [--app-url URL]
+  whagons-dev auth login [--app-url URL] [--name TEXT]
   whagons-dev auth set-key --stdin
   whagons-dev auth status
   whagons-dev auth logout [--local-only]
 
 Browser login saves a one-year scoped key in ~/.whagons-dev/config.json. Use
+--name to customize the API key name (defaults to the local hostname). Use
 set-key with stdin for headless environments so keys do not enter shell history.
 `
 
@@ -257,6 +262,41 @@ invitations with their roles, invite members, reassign roles, or remove
 members (which immediately revokes their sessions and API keys).
 `
 
+const boardHelp = `BOARD COMMANDS (alias: msg)
+
+  whagons-dev board inbox [--unread] [--all] [--kind KIND] [--repo REPO]
+      [--branch BRANCH] [--project NAME] [--cached] [--no-git] [--json]
+  whagons-dev board list [--view for_me|all|mine|unclaimed|archived]
+      [--status STATUS] [--kind KIND] [--person EMAIL] [--key NAME]
+      [--repo REPO] [--project NAME] [--channel NAME] [--q TEXT]
+      [--limit N] [--json]
+  whagons-dev board show <thread-id> [--mark-read] [--json]
+  whagons-dev board post <subject> [--to TARGET,...] [--kind handoff|question|request|fyi]
+      [--priority normal|high] [--project NAME] [--repo REPO] [--branch BRANCH]
+      [--pr URL] [--skill NAME] [--agent LABEL] [--return-ref REF] [--no-git]
+      [--body TEXT | --body-file FILE | -] [--json]
+  whagons-dev board reply <thread-id> [--reply-to MSG_ID] [--to TARGET,...]
+      [--agent LABEL] [--return-ref REF] [--no-git] [--resolve] [--note TEXT]
+      [--json] <text... | ->
+  whagons-dev board claim <thread-id> [--agent LABEL] [--ttl 4h] [--force] [--json]
+  whagons-dev board release <thread-id> [--note TEXT] [--json]
+  whagons-dev board resolve <thread-id> [--note TEXT] [--json]
+  whagons-dev board reopen <thread-id> [--note TEXT] [--json]
+  whagons-dev board archive <thread-id> [--json]
+  whagons-dev board ack <thread-id>... | --all-for-me [--json]
+  whagons-dev board watch [--thread ID | --for-me] [--kind KIND]
+      [--interval 5s] [--timeout 30m] [--once] [--json]
+  whagons-dev board hook [--format text|json] [--no-git]
+  whagons-dev board whoami [--json]
+  whagons-dev board directory [--json]
+
+Asynchronous message board for developers, machines, and coding agents.
+Git repo and branch are detected automatically unless --no-git is passed.
+Use 'board hook' or 'board inbox --cached' to read the daemon's local inbox
+cache without making a network request. Never paste raw secrets into board
+messages; reference the vault credential name instead.
+`
+
 const startupHelp = `STARTUP COMMANDS
 
   whagons-dev startup install
@@ -282,7 +322,7 @@ const fullReference = `ALL COMMANDS
   whagons-dev startup remove
   whagons-dev daemon [--interval DURATION] [--once] [--no-self-update]
 
-  whagons-dev auth login [--app-url URL]
+  whagons-dev auth login [--app-url URL] [--name TEXT]
   whagons-dev auth set-key --stdin
   whagons-dev auth status
   whagons-dev auth logout [--local-only]
@@ -333,6 +373,32 @@ const fullReference = `ALL COMMANDS
   whagons-dev credentials delete <id>
   whagons-dev credentials exec <name> [--via file|stdin|env] [--prefix PREFIX]
       [--inherit-env NAME[,NAME...]] -- <command> [args...]
+
+  whagons-dev board inbox [--unread] [--all] [--kind KIND] [--repo REPO]
+      [--branch BRANCH] [--project NAME] [--cached] [--no-git] [--json]
+  whagons-dev board list [--view for_me|all|mine|unclaimed|archived]
+      [--status STATUS] [--kind KIND] [--person EMAIL] [--key NAME]
+      [--repo REPO] [--project NAME] [--channel NAME] [--q TEXT]
+      [--limit N] [--json]
+  whagons-dev board show <thread-id> [--mark-read] [--json]
+  whagons-dev board post <subject> [--to TARGET,...] [--kind handoff|question|request|fyi]
+      [--priority normal|high] [--project NAME] [--repo REPO] [--branch BRANCH]
+      [--pr URL] [--skill NAME] [--agent LABEL] [--return-ref REF] [--no-git]
+      [--body TEXT | --body-file FILE | -] [--json]
+  whagons-dev board reply <thread-id> [--reply-to MSG_ID] [--to TARGET,...]
+      [--agent LABEL] [--return-ref REF] [--no-git] [--resolve] [--note TEXT]
+      [--json] <text... | ->
+  whagons-dev board claim <thread-id> [--agent LABEL] [--ttl 4h] [--force] [--json]
+  whagons-dev board release <thread-id> [--note TEXT] [--json]
+  whagons-dev board resolve <thread-id> [--note TEXT] [--json]
+  whagons-dev board reopen <thread-id> [--note TEXT] [--json]
+  whagons-dev board archive <thread-id> [--json]
+  whagons-dev board ack <thread-id>... | --all-for-me [--json]
+  whagons-dev board watch [--thread ID | --for-me] [--kind KIND]
+      [--interval 5s] [--timeout 30m] [--once] [--json]
+  whagons-dev board hook [--format text|json] [--no-git]
+  whagons-dev board whoami [--json]
+  whagons-dev board directory [--json]
 `
 
 var helpPages = map[string]string{
@@ -345,6 +411,7 @@ var helpPages = map[string]string{
 	"api-keys":    apiKeysHelp,
 	"roles":       rolesHelp,
 	"team":        teamHelp,
+	"board":       boardHelp,
 	"startup":     startupHelp,
 	"setup": `SETUP
 
@@ -395,6 +462,7 @@ install-codex and update-codex add the agents target and keep the others.
   WHAGONS_DEV_APP_URL     Browser app URL (default https://skills.whagons.com/)
   WHAGONS_DEV_CONFIG      Alternate config file
   WHAGONS_DEV_SKILLS_DIR  Alternate managed-skill directory
+  WHAGONS_DEV_AGENT       Default agent label for board posts and claims
 
 Legacy WHAGONS_SKILLS_* names remain supported.
 `,
@@ -448,5 +516,8 @@ func init() {
 	}
 	for _, command := range []string{"install", "status", "remove"} {
 		helpPages["startup "+command] = startupHelp
+	}
+	for _, command := range []string{"inbox", "list", "show", "post", "reply", "claim", "release", "resolve", "reopen", "archive", "ack", "watch", "hook", "whoami", "directory"} {
+		helpPages["board "+command] = boardHelp
 	}
 }

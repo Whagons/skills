@@ -4,13 +4,16 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Check, KeyRound, TerminalSquare, Users, X } from "lucide-react";
 import { api, backendFeatures, useConvex, useMutation, useSync } from "@backend";
 import { accessAPI, canAccess, type AccessState } from "../lib/access";
+import { boardAPI, type BoardPollResult } from "../lib/board";
 import { dedupeCredentials } from "../lib/credentials";
 import { countWords, projectsAPI, sortProjects, type Project } from "../lib/projects";
 import { parseLoopbackCallback } from "../lib/format";
 import { useOptionalQuery } from "../hooks/useOptionalQuery";
 import {
+  readBoardThreadHash,
   readVaultProject,
   readVaultTab,
+  vaultURLForBoardThread,
   vaultURLForProject,
   vaultURLForSkill,
   vaultURLForTab,
@@ -27,13 +30,14 @@ import { Button } from "../components/ui/button";
 import { Sidebar } from "../components/Sidebar";
 import { CommandPalette } from "../components/CommandPalette";
 import { SkillsPage } from "../pages/SkillsPage";
+import { BoardPage } from "../pages/BoardPage";
 import { CredentialsPage } from "../pages/CredentialsPage";
 import { ApiKeysPage } from "../pages/ApiKeysPage";
 import { TeamPage } from "../pages/TeamPage";
 import { SettingsPage } from "../pages/SettingsPage";
 import { AccessLog } from "../components/AccessLog";
 
-const cliScopes = ["skills:read", "skills:write", "credentials:read", "credentials:write", "keys:read", "keys:revoke"];
+const cliScopes = ["skills:read", "skills:write", "credentials:read", "credentials:write", "board:read", "board:write", "keys:read", "keys:revoke"];
 const cliAPIKeyLifetimeDays = 365;
 
 export function VaultApp({
@@ -57,6 +61,8 @@ export function VaultApp({
   const [activeTab, setActiveTab] = useState<VaultTab>(() => readVaultTab(window.location.href));
   const [projectFilter, setProjectFilterState] = useState(() => readVaultProject(window.location.href));
   const [selectedSkillID, setSelectedSkillID] = useState(() => decodeURIComponent(window.location.hash.replace(/^#/, "")));
+  const [selectedBoardThreadID, setSelectedBoardThreadID] = useState(() => readBoardThreadHash(window.location.href));
+  const [boardComposeRequest, setBoardComposeRequest] = useState(0);
   const [notice, setNotice] = useState<{ id: number; text: string; tone?: "error" } | null>(null);
   const [accessState, setAccessState] = useState<AccessState | null>(null);
   const [accessReload, setAccessReload] = useState(0);
@@ -84,6 +90,17 @@ export function VaultApp({
   ) ?? [];
 
   const projectsQuery = useOptionalQuery<Project[]>(projectsAPI.list, sessionToken ? { sessionToken } : "skip", 20000);
+  const canReadBoard = isWorkspaceOwner || canAccess(accessState?.role, "board:read");
+  const boardPollQuery = useOptionalQuery<BoardPollResult>(
+    boardAPI.poll,
+    sessionToken && !me.pending_only && canReadBoard ? { sessionToken } : "skip",
+    5000,
+  );
+  const boardSupported = canReadBoard && boardPollQuery.status !== "unsupported";
+  const boardPoll = boardSupported ? (boardPollQuery.data ?? null) : null;
+  const boardThreads = boardPoll?.threads ?? [];
+  const boardUnreadCount = boardPoll?.unread_for_me ?? 0;
+  const boardOpenHandoffs = boardPoll?.open_handoffs_for_me ?? 0;
   const projects = useMemo(() => {
     if (projectsQuery.status === "unsupported" || !Array.isArray(projectsQuery.data)) return null;
     return sortProjects(projectsQuery.data);
@@ -160,6 +177,7 @@ export function VaultApp({
       await action();
       setAccessReload((value) => value + 1);
       projectsQuery.reload();
+      boardPollQuery.reload();
       return true;
     } catch (error) {
       if (isInvalidSessionError(error)) {
@@ -169,7 +187,7 @@ export function VaultApp({
       notify(error instanceof Error ? error.message : "Something went wrong", "error");
       return false;
     }
-  }, [notify, onSessionExpired, projectsQuery.reload]);
+  }, [notify, onSessionExpired, projectsQuery.reload, boardPollQuery.reload]);
 
   const copyText = useCallback(async (text: string, label: string) => {
     try {
@@ -201,13 +219,28 @@ export function VaultApp({
     window.history.replaceState(null, "", vaultURLForSkill(window.location.href, id));
   }, []);
 
+  const selectBoardThread = useCallback((id: string) => {
+    setSelectedBoardThreadID(id);
+    window.history.replaceState(null, "", vaultURLForBoardThread(window.location.href, id));
+  }, []);
+
+  const openBoardComposer = useCallback(() => {
+    changeVaultTab("board");
+    setBoardComposeRequest((value) => value + 1);
+  }, [changeVaultTab]);
+
   useEffect(() => {
     function onHashChange() {
       setSelectedSkillID(decodeURIComponent(window.location.hash.replace(/^#/, "")));
+      const threadID = readBoardThreadHash(window.location.href);
+      if (threadID || readVaultTab(window.location.href) === "board") {
+        setSelectedBoardThreadID(threadID);
+      }
     }
     function onPopState() {
       setActiveTab(readVaultTab(window.location.href));
       setProjectFilterState(readVaultProject(window.location.href));
+      setSelectedBoardThreadID(readBoardThreadHash(window.location.href));
     }
     window.addEventListener("hashchange", onHashChange);
     window.addEventListener("popstate", onPopState);
@@ -236,7 +269,13 @@ export function VaultApp({
 
   const allowed = useCallback((scope: string, id = "", projectID = "") => isWorkspaceOwner || canAccess(accessState?.role, scope, id, projectID), [isWorkspaceOwner, accessState]);
   const showAccessLog = backendFeatures.accessLog && isWorkspaceOwner;
-  const tab: VaultTab = activeTab === "accessLog" && !showAccessLog ? "skills" : activeTab === "settings" && !isWorkspaceOwner ? "skills" : activeTab;
+  const tab: VaultTab = activeTab === "board" && !boardSupported
+    ? "skills"
+    : activeTab === "accessLog" && !showAccessLog
+      ? "skills"
+      : activeTab === "settings" && !isWorkspaceOwner
+        ? "skills"
+        : activeTab;
 
   const cliCallbackURL = cliAuthRequest?.state ? parseLoopbackCallback(cliAuthRequest.callback) : null;
 
@@ -311,6 +350,16 @@ export function VaultApp({
     changeVaultTab,
     selectSkill,
     selectedSkillID,
+    boardSupported,
+    boardUnreadCount,
+    boardOpenHandoffs,
+    boardPoll,
+    boardThreads,
+    boardReload: boardPollQuery.reload,
+    selectedBoardThreadID,
+    selectBoardThread,
+    openBoardComposer,
+    boardComposeRequest,
     theme,
     toggleTheme,
     notify,
@@ -386,6 +435,7 @@ export function VaultApp({
 
           <div className="pageViewport">
             {tab === "skills" ? <SkillsPage /> : null}
+            {tab === "board" && boardSupported ? <BoardPage /> : null}
             {tab === "credentials" ? <CredentialsPage /> : null}
             {tab === "apiKeys" ? <ApiKeysPage /> : null}
             {tab === "team" ? <TeamPage dropInvitation={dropInvitation} /> : null}

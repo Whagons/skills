@@ -116,6 +116,9 @@ func syncConfiguredOnce() (string, error) {
 	if migrated || len(result.Removed) > 0 || len(result.Preserved) > 0 || len(result.Skipped) > 0 {
 		reportSkillSync(result, targets)
 	}
+	if !config.BoardPollDisabled {
+		_ = syncBoardInbox(client, apiKey, config)
+	}
 	return result.Revision, nil
 }
 
@@ -150,6 +153,9 @@ func waitForSkillChange(currentRevision string, timeout time.Duration) (bool, er
 		var skills []Skill
 		if err := client.Query("agent.skills.list", map[string]any{"apiKey": apiKey}, &skills); err != nil {
 			return false, err
+		}
+		if !config.BoardPollDisabled {
+			_ = syncBoardInbox(client, apiKey, config)
 		}
 		if skillMetadataRevision(skills) != currentRevision {
 			return true, nil

@@ -8,6 +8,7 @@ import {
   randomProjectID, readRole, requireAccess, roleAllows, roleGrants, scopedID, verifyAPIKey, verifySession, verifySessionIdentity,
 } from "./context";
 import { validateSkillFiles } from "./skill-files";
+import { BOARD_FUNCTIONS } from "./board";
 import { decryptSecret, encryptSecret } from "./crypto";
 import {
   DAY_MS, VaultError, addMs, byteLength, deny, hasControl, hasSpace, hashToken, nowISO, randomID, randomToken,
@@ -1120,7 +1121,7 @@ export const FUNCTIONS: Record<string, FunctionDef> = {
       throw new VaultError("enter a role name of up to 80 characters");
     }
     role.scopes = normalizeScopes(input.scopes);
-    for (const kind of ["skills", "credentials"]) {
+    for (const kind of ["skills", "credentials", "board"]) {
       if (role.scopes.includes(`${kind}:write`) && !role.scopes.includes(`${kind}:read`)) throw new VaultError("editing requires read access");
     }
     if (role.skill_ids.length > LIMITS.maxWorkspaceSkills || role.credential_ids.length > LIMITS.maxWorkspaceCredentials || role.project_ids.length > LIMITS.maxProjects) {
@@ -1418,6 +1419,11 @@ export const FUNCTIONS: Record<string, FunctionDef> = {
       workspace, id, workspace, id,
     );
     if (used) throw new VaultError("move or delete this project's skills and credentials first");
+    const boardUsed = c.one(
+      "select 1 as ok from board_threads where workspace_owner_id = ? and project_id = ? and status <> 'archived' limit 1",
+      workspace, id,
+    );
+    if (boardUsed) throw new VaultError("archive or move this project's board threads first");
     if (!c.one("select 1 as ok from skill_projects where workspace_owner_id = ? and personal = 0 and id <> ? limit 1", workspace, id)) {
       throw new VaultError("a workspace needs at least one shared project");
     }
@@ -1539,5 +1545,8 @@ export const FUNCTIONS: Record<string, FunctionDef> = {
     }
     return { banned_terms: bannedTerms(c, identity.workspaceID) };
   } },
+
+  // Agent message board (dual-auth: session or API key).
+  ...BOARD_FUNCTIONS,
 };
 

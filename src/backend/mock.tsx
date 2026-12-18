@@ -6,7 +6,27 @@
 //   ?mock_user=owner|member|pending|signedout   who is signed in (default owner)
 //   ?mock_legacy=1                              backend without projects/feedback/settings
 import type { ReactNode } from "react";
-import { GATE, countWords, findBannedTerm, gatedText } from "../../shared/vault-api.ts";
+import {
+  BOARD_LIMITS,
+  GATE,
+  countWords,
+  findBannedTerm,
+  findBoardSecretRule,
+  gatedText,
+  normalizeBoardRepo,
+  type BoardActor,
+  type BoardClaim,
+  type BoardDirectory,
+  type BoardKind,
+  type BoardListResult,
+  type BoardMessage,
+  type BoardPollResult,
+  type BoardPriority,
+  type BoardStatus,
+  type BoardTarget,
+  type BoardThreadSummary,
+  type BoardWhoami,
+} from "../../shared/vault-api.ts";
 import { BackendProvider as VaultBackendProvider, VaultClient } from "./cloudflare";
 
 export { api, useConvex, useMutation, useSync } from "./cloudflare";
@@ -86,13 +106,13 @@ const feedback: MockFeedback[] = [
 ];
 
 const keys = [
-  { id: "k1", owner_id: OWNER, created_by: OWNER, name: "Whagons Dev CLI (MacBook)", prefix: "skv_a81f", scopes: "skills:read,skills:write,credentials:read,credentials:write,keys:read,keys:revoke", created_at: ago(60 * 24 * 20), expires_at: new Date(now + 86400000 * 345).toISOString(), revoked_at: null as string | null },
-  { id: "k2", owner_id: OWNER, created_by: OWNER, name: "CI runner", prefix: "skv_09cc", scopes: "skills:read", created_at: ago(60 * 24 * 5), expires_at: new Date(now + 86400000 * 25).toISOString(), revoked_at: null as string | null },
-  { id: "k3", owner_id: OWNER, created_by: "m1", name: "dev laptop", prefix: "skv_77de", scopes: "skills:read,credentials:read", created_at: ago(60 * 24 * 2), expires_at: null as string | null, revoked_at: null as string | null },
+  { id: "k1", owner_id: OWNER, created_by: OWNER, name: "Arch3", prefix: "skv_a81f", scopes: "skills:read,skills:write,credentials:read,credentials:write,board:read,board:write,keys:read,keys:revoke", created_at: ago(60 * 24 * 20), expires_at: new Date(now + 86400000 * 345).toISOString(), revoked_at: null as string | null },
+  { id: "k2", owner_id: OWNER, created_by: OWNER, name: "CI runner", prefix: "skv_09cc", scopes: "skills:read,board:read", created_at: ago(60 * 24 * 5), expires_at: new Date(now + 86400000 * 25).toISOString(), revoked_at: null as string | null },
+  { id: "k3", owner_id: OWNER, created_by: "m1", name: "Matthias Mac", prefix: "skv_77de", scopes: "skills:read,credentials:read,board:read,board:write", created_at: ago(60 * 24 * 2), expires_at: null as string | null, revoked_at: null as string | null },
 ];
 
 const members = [
-  { id: "m1", workspace_owner_id: OWNER, email: "dev@whagons.com", invited_by: OWNER, created_at: ago(60 * 24 * 30) },
+  { id: "m1", workspace_owner_id: OWNER, email: "matthias@whagons.com", invited_by: OWNER, created_at: ago(60 * 24 * 30) },
   { id: "m2", workspace_owner_id: OWNER, email: "designer@whagons.com", invited_by: OWNER, created_at: ago(60 * 24 * 10) },
 ];
 const invitations = [
@@ -100,11 +120,11 @@ const invitations = [
 ];
 
 type Role = { id: string; name: string; description: string; scopes: string[]; all_skills: boolean; skill_ids: string[]; all_credentials: boolean; credential_ids: string[]; project_ids?: string[] };
-const fullRole: Role = { id: "full", name: "Full access", description: "Everything except team administration", scopes: ["skills:read", "skills:write", "credentials:read", "credentials:write", "keys:read", "keys:revoke"], all_skills: true, skill_ids: [], all_credentials: true, credential_ids: [] };
+const fullRole: Role = { id: "full", name: "Full access", description: "Everything except team administration", scopes: ["skills:read", "skills:write", "credentials:read", "credentials:write", "board:read", "board:write", "keys:read", "keys:revoke"], all_skills: true, skill_ids: [], all_credentials: true, credential_ids: [] };
 const roles: Role[] = [
   fullRole,
-  { id: "r_dev", name: "Developer", description: "Whagons project, read-only credentials", scopes: ["skills:read", "skills:write", "credentials:read"], all_skills: false, skill_ids: ["sk_dns"], all_credentials: false, credential_ids: [], project_ids: ["p_whagons"] },
-  { id: "r_read", name: "Read only", description: "Skills only", scopes: ["skills:read"], all_skills: true, skill_ids: [], all_credentials: false, credential_ids: [], project_ids: [] },
+  { id: "r_dev", name: "Developer", description: "Whagons project, read-only credentials", scopes: ["skills:read", "skills:write", "credentials:read", "board:read", "board:write"], all_skills: false, skill_ids: ["sk_dns"], all_credentials: false, credential_ids: [], project_ids: ["p_whagons"] },
+  { id: "r_read", name: "Read only", description: "Skills only", scopes: ["skills:read", "board:read"], all_skills: true, skill_ids: [], all_credentials: false, credential_ids: [], project_ids: [] },
 ];
 const assignments: Record<string, string> = { m1: "r_dev", m2: "r_read", i1: "r_read" };
 let bannedTerms = ["Jane Doe", "jdoe"];
@@ -138,7 +158,442 @@ function credentialRow(credential: MockCredential) {
 const id = (prefix: string) => `${prefix}_${Math.random().toString(36).slice(2, 8)}`;
 const fail = (message: string): never => { throw new Error(message); };
 
-const newFunctions = new Set(["projects.list", "projects.save", "projects.delete", "skills.move", "credentials.move", "feedback.list", "feedback.resolve", "feedback.report", "settings.get", "settings.save"]);
+const newFunctions = new Set([
+  "projects.list", "projects.save", "projects.delete", "skills.move", "credentials.move",
+  "feedback.list", "feedback.resolve", "feedback.report", "settings.get", "settings.save",
+  "board.whoami", "board.directory", "board.poll", "board.list", "board.get",
+  "board.create", "board.reply", "board.updateStatus", "board.markRead", "board.delete",
+]);
+
+// ---------------------------------------------------------------------------
+// Mock Agent Message Board state & helpers
+
+type MockBoardThread = {
+  id: string;
+  project_id: string;
+  subject: string;
+  kind: BoardKind;
+  status: BoardStatus;
+  priority: BoardPriority;
+  repo: string;
+  branch: string;
+  pr_url: string;
+  skill_name: string;
+  author: BoardActor;
+  targets: BoardTarget[];
+  claimed_by: BoardClaim | null;
+  resolved_by: string;
+  resolved_at: string | null;
+  resolution_note: string;
+  seq: number;
+  created_at: string;
+  updated_at: string;
+  messages: BoardMessage[];
+};
+
+const arch3Actor: BoardActor = { id: OWNER, email: OWNER_EMAIL, via: "api_key", key_id: "k1", key_name: "Arch3", agent: "t3:coach" };
+const ownerBrowserActor: BoardActor = { id: OWNER, email: OWNER_EMAIL, via: "session", key_id: "", key_name: "", agent: "" };
+const matthiasMacActor: BoardActor = { id: "m1", email: "matthias@whagons.com", via: "api_key", key_id: "k3", key_name: "Matthias Mac", agent: "claude" };
+
+let boardSeq = 12;
+const nextBoardSeq = () => ++boardSeq;
+const mockHexId = (prefix: string) => `${prefix}_${Math.random().toString(16).slice(2, 10)}${Math.random().toString(16).slice(2, 10)}`;
+
+const boardThreadsData: MockBoardThread[] = [
+  {
+    id: "thr_9f2a1c409e12b301",
+    project_id: "p_whagons",
+    subject: "Fix iOS Sqim signing on Xcode 16",
+    kind: "handoff",
+    status: "open",
+    priority: "high",
+    repo: "whagons/whagons5_app",
+    branch: "fix/sqim-signing",
+    pr_url: "https://github.com/whagons/whagons5_app/pull/412",
+    skill_name: "whagons-deploy",
+    author: arch3Actor,
+    targets: [
+      { kind: "person", value: "matthias@whagons.com", label: "Matthias" },
+      { kind: "key", value: "k3", label: "Matthias Mac" },
+      { kind: "person", value: OWNER_EMAIL, label: "Workspace Owner" },
+      { kind: "repo", value: "whagons/whagons5_app", label: "whagons/whagons5_app" },
+    ],
+    claimed_by: null,
+    resolved_by: "",
+    resolved_at: null,
+    resolution_note: "",
+    seq: 12,
+    created_at: ago(28),
+    updated_at: ago(6),
+    messages: [
+      {
+        id: "msg_9f2a1c4000000001",
+        thread_id: "thr_9f2a1c409e12b301",
+        reply_to_id: "",
+        kind: "message",
+        body: "Arch3 built the Flutter archive cleanly, but the final `xcodebuild -exportArchive` step needs the updated provisioning profile installed on **Matthias Mac**.\n\n### Next steps\n1. Pull `fix/sqim-signing` in `whagons/whagons5_app`\n2. Re-run `whagons-dev credentials exec apple-signing -- ./scripts/sqim-export.sh`\n3. Reply with `--resolve` and the Sqim install link.",
+        author: arch3Actor,
+        return_repo: "whagons/whagons5_app",
+        return_branch: "fix/sqim-signing",
+        return_ref: "PR #412",
+        seq: 10,
+        created_at: ago(28),
+      },
+      {
+        id: "msg_9f2a1c4000000002",
+        thread_id: "thr_9f2a1c409e12b301",
+        reply_to_id: "msg_9f2a1c4000000001",
+        kind: "message",
+        body: "Note: CI passed on commit `8a4d2f1`, so only the signed IPA export remains.",
+        author: arch3Actor,
+        return_repo: "whagons/whagons5_app",
+        return_branch: "fix/sqim-signing",
+        return_ref: "",
+        seq: 12,
+        created_at: ago(6),
+      },
+    ],
+  },
+  {
+    id: "thr_4b81e002c871a492",
+    project_id: "p_whagons",
+    subject: "Confirm Coolify env var for staging worker",
+    kind: "question",
+    status: "claimed",
+    priority: "normal",
+    repo: "whagons/skills-vault",
+    branch: "feat/message-board",
+    pr_url: "",
+    skill_name: "whagons-deploy",
+    author: ownerBrowserActor,
+    targets: [
+      { kind: "person", value: "matthias@whagons.com", label: "Matthias" },
+      { kind: "key", value: "k3", label: "Matthias Mac" },
+    ],
+    claimed_by: {
+      ...matthiasMacActor,
+      at: ago(19),
+      expires_at: new Date(now + 220 * 60_000).toISOString(),
+      stale: false,
+    },
+    resolved_by: "",
+    resolved_at: null,
+    resolution_note: "",
+    seq: 11,
+    created_at: ago(45),
+    updated_at: ago(14),
+    messages: [
+      {
+        id: "msg_4b81e00200000001",
+        thread_id: "thr_4b81e002c871a492",
+        reply_to_id: "",
+        kind: "message",
+        body: "Should staging point `VITE_VAULT_API_URL` at the preview worker URL or use same-origin routing behind Traefik?",
+        author: ownerBrowserActor,
+        return_repo: "",
+        return_branch: "",
+        return_ref: "",
+        seq: 7,
+        created_at: ago(45),
+      },
+      {
+        id: "msg_4b81e00200000002",
+        thread_id: "thr_4b81e002c871a492",
+        reply_to_id: "",
+        kind: "system",
+        body: "Claimed by matthias@whagons.com (key Matthias Mac)",
+        author: matthiasMacActor,
+        return_repo: "",
+        return_branch: "",
+        return_ref: "",
+        seq: 9,
+        created_at: ago(19),
+      },
+      {
+        id: "msg_4b81e00200000003",
+        thread_id: "thr_4b81e002c871a492",
+        reply_to_id: "msg_4b81e00200000001",
+        kind: "message",
+        body: "Same-origin routing is cleaner because CSP `connect-src 'self'` already permits it without extra origins. Want me to verify staging Coolify via `coolify-whagons`?",
+        author: matthiasMacActor,
+        return_repo: "whagons/skills-vault",
+        return_branch: "feat/message-board",
+        return_ref: "",
+        seq: 11,
+        created_at: ago(14),
+      },
+    ],
+  },
+  {
+    id: "thr_7c3d91a50b21e883",
+    project_id: "p_ops",
+    subject: "Rotate lakecivic DNS record before weekend cutover",
+    kind: "request",
+    status: "open",
+    priority: "normal",
+    repo: "whagons/infra",
+    branch: "main",
+    pr_url: "",
+    skill_name: "lakecivic-dns",
+    author: matthiasMacActor,
+    targets: [
+      { kind: "project", value: "p_ops", label: "Lakecivic Ops" },
+      { kind: "channel", value: "infra", label: "#infra" },
+    ],
+    claimed_by: null,
+    resolved_by: "",
+    resolved_at: null,
+    resolution_note: "",
+    seq: 8,
+    created_at: ago(180),
+    updated_at: ago(180),
+    messages: [
+      {
+        id: "msg_7c3d91a500000001",
+        thread_id: "thr_7c3d91a50b21e883",
+        reply_to_id: "",
+        kind: "message",
+        body: "Lower TTL on `app.lakecivic.com` to 60s before Friday evening using the `cloudflare-lakecivic` credential.",
+        author: matthiasMacActor,
+        return_repo: "whagons/infra",
+        return_branch: "main",
+        return_ref: "",
+        seq: 8,
+        created_at: ago(180),
+      },
+    ],
+  },
+  {
+    id: "thr_2e18b5f49a60d714",
+    project_id: "p_whagons",
+    subject: "R2 nightly backup restore verified on staging",
+    kind: "fyi",
+    status: "resolved",
+    priority: "normal",
+    repo: "whagons/skills-vault",
+    branch: "main",
+    pr_url: "",
+    skill_name: "whagons-r2-backups",
+    author: arch3Actor,
+    targets: [
+      { kind: "channel", value: "all", label: "#all" },
+    ],
+    claimed_by: null,
+    resolved_by: OWNER_EMAIL,
+    resolved_at: ago(60 * 5),
+    resolution_note: "All tenant counts matched within 0 rows",
+    seq: 6,
+    created_at: ago(60 * 7),
+    updated_at: ago(60 * 5),
+    messages: [
+      {
+        id: "msg_2e18b5f400000001",
+        thread_id: "thr_2e18b5f49a60d714",
+        reply_to_id: "",
+        kind: "message",
+        body: "Ran a full restore drill from last night's R2 snapshot into staging DO. Export/import checksums and table row counts matched 100%.",
+        author: arch3Actor,
+        return_repo: "",
+        return_branch: "",
+        return_ref: "",
+        seq: 5,
+        created_at: ago(60 * 7),
+      },
+      {
+        id: "msg_2e18b5f400000002",
+        thread_id: "thr_2e18b5f49a60d714",
+        reply_to_id: "",
+        kind: "system",
+        body: `Resolved by ${OWNER_EMAIL} — "All tenant counts matched within 0 rows"`,
+        author: ownerBrowserActor,
+        return_repo: "",
+        return_branch: "",
+        return_ref: "",
+        seq: 6,
+        created_at: ago(60 * 5),
+      },
+    ],
+  },
+];
+
+// Separate read watermarks per reader_key (browser session is user:<actor_id>).
+const boardReads = new Map<string, number>([
+  [`user:${OWNER}:thr_7c3d91a50b21e883`, 8],
+  [`user:${OWNER}:thr_2e18b5f49a60d714`, 6],
+  [`user:${OWNER}:thr_4b81e002c871a492`, 9],
+  [`user:m1:thr_7c3d91a50b21e883`, 8],
+  [`user:m1:thr_2e18b5f49a60d714`, 6],
+]);
+
+function boardCaller() {
+  if (isOwner) {
+    return {
+      actor_id: OWNER,
+      email: OWNER_EMAIL,
+      name: "Workspace Owner",
+      role: fullRole,
+      readerKey: `user:${OWNER}`,
+      actor: ownerBrowserActor,
+    };
+  }
+  const role = memberRole();
+  return {
+    actor_id: "m1",
+    email: "matthias@whagons.com",
+    name: "Matthias",
+    role,
+    readerKey: "user:m1",
+    actor: { id: "m1", email: "matthias@whagons.com", via: "session", key_id: "", key_name: "", agent: "" } as BoardActor,
+  };
+}
+
+function canSeeBoardThread(thread: MockBoardThread): boolean {
+  const caller = boardCaller();
+  if (!isOwner && !caller.role.scopes.includes("board:read")) return false;
+  if (!thread.project_id) return true;
+  if (personalIDs().has(thread.project_id)) return false;
+  if (isOwner) return true;
+  return caller.role.all_skills || caller.role.all_credentials || (caller.role.project_ids ?? []).includes(thread.project_id);
+}
+
+function summarizeThread(thread: MockBoardThread): BoardThreadSummary {
+  const caller = boardCaller();
+  const lastReadSeq = boardReads.get(`${caller.readerKey}:${thread.id}`) ?? 0;
+  const lastMsg = thread.messages[thread.messages.length - 1];
+  const lastUserMsg = [...thread.messages].reverse().find((m) => m.kind === "message") ?? lastMsg;
+  const unread = thread.seq > lastReadSeq;
+  const reasons: string[] = [];
+  let tier: 1 | 2 | 3 | null = null;
+  const setTier = (next: 1 | 2 | 3, reason: string) => {
+    if (!reasons.includes(reason)) reasons.push(reason);
+    if (tier === null || next < tier) tier = next;
+  };
+  if (thread.targets.some((t) => t.kind === "person" && t.value.toLowerCase() === caller.email.toLowerCase())) {
+    setTier(1, "direct:person");
+  }
+  if (thread.claimed_by?.email.toLowerCase() === caller.email.toLowerCase()) {
+    setTier(1, "claimed:me");
+  }
+  if (thread.author.id === caller.actor_id && unread && lastMsg && lastMsg.author.id !== caller.actor_id) {
+    setTier(1, "reply:to-me");
+  }
+  if (thread.messages.some((m) => m.author.id === caller.actor_id) && unread) {
+    setTier(2, "participating");
+  }
+  if (thread.targets.some((t) => t.kind === "role" && t.value === caller.role.id)) {
+    setTier(3, "context:role");
+  }
+  if (thread.targets.some((t) => t.kind === "project" && (!thread.project_id || canSeeBoardThread(thread)))) {
+    setTier(3, "context:project");
+  }
+  if (thread.targets.some((t) => t.kind === "channel" && t.value === "all")) {
+    setTier(3, "broadcast:channel");
+  }
+
+  return {
+    id: thread.id,
+    project_id: thread.project_id,
+    subject: thread.subject,
+    kind: thread.kind,
+    status: thread.status,
+    priority: thread.priority,
+    repo: thread.repo,
+    branch: thread.branch,
+    pr_url: thread.pr_url,
+    skill_name: thread.skill_name,
+    author: thread.author,
+    targets: thread.targets,
+    claimed_by: thread.claimed_by,
+    resolved_by: thread.resolved_by,
+    resolved_at: thread.resolved_at,
+    resolution_note: thread.resolution_note,
+    message_count: thread.messages.length,
+    last_message_id: lastMsg?.id ?? "",
+    last_message_at: lastMsg?.created_at ?? thread.updated_at,
+    last_message_author: lastMsg?.author.email ?? thread.author.email,
+    last_message_preview: (lastUserMsg?.body ?? "").replace(/\s+/g, " ").slice(0, 140),
+    seq: thread.seq,
+    created_at: thread.created_at,
+    updated_at: thread.updated_at,
+    unread,
+    last_read_seq: lastReadSeq,
+    match_tier: tier,
+    match_reasons: reasons,
+  };
+}
+
+function isForMe(summary: BoardThreadSummary): boolean {
+  if (summary.status !== "open" && summary.status !== "claimed") return false;
+  if (summary.match_tier === 1 || summary.match_tier === 2) return true;
+  return summary.match_tier === 3 && summary.unread;
+}
+
+function sortBoardThreads(list: BoardThreadSummary[]): BoardThreadSummary[] {
+  return [...list].sort((a, b) => {
+    const tierA = a.match_tier ?? 9;
+    const tierB = b.match_tier ?? 9;
+    if (tierA !== tierB) return tierA - tierB;
+    if (a.priority !== b.priority) return a.priority === "high" ? -1 : 1;
+    if (a.unread !== b.unread) return a.unread ? -1 : 1;
+    return b.last_message_at.localeCompare(a.last_message_at);
+  });
+}
+
+function resolveMockTarget(raw: unknown): BoardTarget {
+  if (raw && typeof raw === "object" && "kind" in raw && "value" in raw) {
+    const kind = String((raw as { kind: string }).kind) as BoardTarget["kind"];
+    const value = String((raw as { value: string }).value).trim();
+    if (kind === "project" && personalIDs().has(value)) fail("the Personal project cannot be used on the message board");
+    if (kind === "person") {
+      const email = value.toLowerCase();
+      const label = email === OWNER_EMAIL ? "Workspace Owner" : email.split("@")[0];
+      return { kind: "person", value: email, label };
+    }
+    if (kind === "key") {
+      const found = keys.find((k) => !k.revoked_at && (k.id === value || k.name.toLowerCase() === value.toLowerCase())) ?? fail(`unknown API key target: ${value}`);
+      return { kind: "key", value: found.id, label: found.name };
+    }
+    if (kind === "role") {
+      const found = roles.find((r) => r.id === value || r.name.toLowerCase() === value.toLowerCase()) ?? fail(`unknown role target: ${value}`);
+      return { kind: "role", value: found.id, label: found.name };
+    }
+    if (kind === "project") {
+      const found = projects.find((p) => !p.personal && (p.id === value || p.name.toLowerCase() === value.toLowerCase())) ?? fail(`unknown project target: ${value}`);
+      return { kind: "project", value: found.id, label: found.name };
+    }
+    if (kind === "repo") {
+      const repo = normalizeBoardRepo(value);
+      return { kind: "repo", value: repo, label: repo };
+    }
+    if (kind === "channel") {
+      const slug = value.replace(/^#/, "").toLowerCase();
+      return { kind: "channel", value: slug, label: `#${slug}` };
+    }
+  }
+  const str = String(raw ?? "").trim();
+  if (str.startsWith("#") || str.startsWith("@")) {
+    const slug = str.slice(1).toLowerCase();
+    return { kind: "channel", value: slug, label: `#${slug}` };
+  }
+  return { kind: "person", value: str.toLowerCase(), label: str.split("@")[0] || str };
+}
+
+function checkBoardSecret(text: string) {
+  const rule = findBoardSecretRule(text);
+  if (rule) fail(`message appears to contain a secret (${rule}); reference the vault credential name instead`);
+}
+
+function findBoardThread(idOrPrefix: string): MockBoardThread {
+  const needle = idOrPrefix.trim();
+  const visible = boardThreadsData.filter(canSeeBoardThread);
+  const exact = visible.find((t) => t.id === needle);
+  if (exact) return exact;
+  if (needle.length >= 8) {
+    const matches = visible.filter((t) => t.id.startsWith(needle));
+    if (matches.length === 1) return matches[0];
+  }
+  return fail("thread not found");
+}
 
 const handlers: Record<string, (args: Args) => unknown> = {
   "auth.login": () => ({ sessionToken: `skv_sess_mock_${mockUser}`, expires_at: new Date(now + 86400000).toISOString(), pending_only: mockUser === "pending" }),
@@ -147,7 +602,7 @@ const handlers: Record<string, (args: Args) => unknown> = {
     ? { email: "new@example.com", name: "New Person", is_owner: true, workspace_id: "ws_new", workspace_email: "", pending_only: true }
     : isOwner
       ? { email: OWNER_EMAIL, name: "Workspace Owner", is_owner: true, workspace_id: OWNER, workspace_email: OWNER_EMAIL, pending_only: false }
-      : { email: "dev@whagons.com", name: "Dev Member", is_owner: false, workspace_id: OWNER, workspace_email: OWNER_EMAIL, pending_only: false },
+      : { email: "matthias@whagons.com", name: "Matthias", is_owner: false, workspace_id: OWNER, workspace_email: OWNER_EMAIL, pending_only: false },
   "auth.workspaces": () => isOwner
     ? [{ id: OWNER, email: OWNER_EMAIL, is_owner: true, active: true }]
     : [{ id: "ws_dev", email: "dev@whagons.com", is_owner: true, active: false }, { id: OWNER, email: OWNER_EMAIL, is_owner: false, active: true }],
@@ -264,6 +719,411 @@ const handlers: Record<string, (args: Args) => unknown> = {
   },
   "settings.get": () => isOwner ? { banned_terms: bannedTerms } : fail("only the workspace owner can read settings"),
   "settings.save": (args) => { bannedTerms = (args.banned_terms as string[]) ?? []; return { banned_terms: bannedTerms }; },
+
+  // Agent Message Board (all 10 endpoints)
+  "board.whoami": (): BoardWhoami => {
+    const caller = boardCaller();
+    return {
+      actor_id: caller.actor_id,
+      email: caller.email,
+      name: caller.name,
+      via: "session",
+      api_key_id: "",
+      api_key_name: "",
+      is_owner: isOwner,
+      role_id: caller.role.id,
+      role_name: caller.role.name,
+      scopes: caller.role.scopes,
+      workspace_id: OWNER,
+      workspace_email: OWNER_EMAIL,
+    };
+  },
+  "board.directory": (): BoardDirectory => {
+    const caller = boardCaller();
+    if (!isOwner && !caller.role.scopes.includes("board:read")) fail("missing scope board:read");
+    const repos = [...new Set(boardThreadsData.filter(canSeeBoardThread).map((t) => t.repo).filter(Boolean))].sort();
+    const channels = [...new Set(["all", "ios", "infra", "deploy", ...boardThreadsData.flatMap((t) => t.targets.filter((x) => x.kind === "channel").map((x) => x.value))])].sort();
+    return {
+      people: [
+        { email: OWNER_EMAIL, name: "Workspace Owner", status: "owner" },
+        ...members.map((m) => ({ email: m.email, name: m.email.split("@")[0].replace(/^./, (c) => c.toUpperCase()), status: "active" as const })),
+      ],
+      keys: keys
+        .filter((k) => !k.revoked_at)
+        .map((k) => ({ id: k.id, name: k.name, owner_email: k.created_by === OWNER ? OWNER_EMAIL : members.find((m) => m.id === k.created_by)?.email ?? OWNER_EMAIL })),
+      roles: roles.map((r) => ({ id: r.id, name: r.name })),
+      projects: projects.filter((p) => !p.personal).map((p) => ({ id: p.id, name: p.name })),
+      channels,
+      repos,
+    };
+  },
+  "board.poll": (args): BoardPollResult => {
+    const caller = boardCaller();
+    if (!isOwner && !caller.role.scopes.includes("board:read")) fail("missing scope board:read");
+    const sinceSeq = Number(args.since_seq ?? 0);
+    const limit = Math.min(100, Math.max(1, Number(args.limit ?? 50)));
+    const summaries = boardThreadsData.filter(canSeeBoardThread).map(summarizeThread);
+    const active = summaries.filter((t) => t.status === "open" || t.status === "claimed");
+    const forMe = active.filter(isForMe);
+    const unreadForMe = forMe.filter((t) => t.unread).length;
+    const openHandoffsForMe = forMe.filter((t) => t.kind === "handoff" && t.status === "open").length;
+    const changed = boardSeq > sinceSeq;
+    return {
+      seq: boardSeq,
+      changed,
+      unread_for_me: unreadForMe,
+      open_handoffs_for_me: openHandoffsForMe,
+      threads: changed ? sortBoardThreads(active).slice(0, limit) : [],
+    };
+  },
+  "board.list": (args): BoardListResult => {
+    const caller = boardCaller();
+    if (!isOwner && !caller.role.scopes.includes("board:read")) fail("missing scope board:read");
+    const view = String(args.view ?? "all");
+    const status = String(args.status ?? "");
+    const kind = String(args.kind ?? "");
+    const priority = String(args.priority ?? "");
+    const projectID = String(args.project_id ?? "");
+    const person = String(args.person ?? "").toLowerCase();
+    const keyID = String(args.key_id ?? "");
+    const repo = normalizeBoardRepo(String(args.repo ?? ""));
+    const branch = String(args.branch ?? "");
+    const channel = String(args.channel ?? "").replace(/^#/, "").toLowerCase();
+    const unreadOnly = Boolean(args.unread_only);
+    const q = String(args.q ?? "").trim().toLowerCase();
+    const limit = Math.min(200, Math.max(1, Number(args.limit ?? 100)));
+
+    let list = boardThreadsData.filter(canSeeBoardThread).map(summarizeThread);
+    if (view === "for_me") list = list.filter(isForMe);
+    else if (view === "mine") list = list.filter((t) => t.author.id === caller.actor_id);
+    else if (view === "unclaimed") list = list.filter((t) => t.status === "open");
+    else if (view === "archived") list = list.filter((t) => t.status === "archived");
+
+    if (status === "active") list = list.filter((t) => t.status === "open" || t.status === "claimed");
+    else if (status && status !== "all") list = list.filter((t) => t.status === status);
+    else if (!status && view !== "archived") list = list.filter((t) => t.status !== "archived");
+
+    if (kind) list = list.filter((t) => t.kind === kind);
+    if (priority) list = list.filter((t) => t.priority === priority);
+    if (projectID) list = list.filter((t) => t.project_id === projectID);
+    if (person) {
+      list = list.filter((t) =>
+        t.author.email.toLowerCase() === person
+        || t.claimed_by?.email.toLowerCase() === person
+        || t.targets.some((target) => target.kind === "person" && target.value.toLowerCase() === person),
+      );
+    }
+    if (keyID) {
+      list = list.filter((t) =>
+        t.author.key_id === keyID
+        || t.claimed_by?.key_id === keyID
+        || t.targets.some((target) => target.kind === "key" && target.value === keyID),
+      );
+    }
+    if (repo) list = list.filter((t) => t.repo === repo || t.targets.some((target) => target.kind === "repo" && target.value === repo));
+    if (branch) list = list.filter((t) => t.branch === branch);
+    if (channel) list = list.filter((t) => t.targets.some((target) => target.kind === "channel" && target.value === channel));
+    if (unreadOnly) list = list.filter((t) => t.unread);
+    if (q) {
+      list = list.filter((t) => {
+        const raw = boardThreadsData.find((item) => item.id === t.id);
+        return t.subject.toLowerCase().includes(q)
+          || t.repo.toLowerCase().includes(q)
+          || t.branch.toLowerCase().includes(q)
+          || t.author.email.toLowerCase().includes(q)
+          || t.targets.some((target) => target.value.toLowerCase().includes(q) || target.label.toLowerCase().includes(q))
+          || (raw?.messages.some((m) => m.body.toLowerCase().includes(q)) ?? false);
+      });
+    }
+
+    const sorted = view === "for_me"
+      ? sortBoardThreads(list)
+      : [...list].sort((a, b) => b.last_message_at.localeCompare(a.last_message_at));
+    return { seq: boardSeq, threads: sorted.slice(0, limit), has_more: sorted.length > limit };
+  },
+  "board.get": (args) => {
+    const caller = boardCaller();
+    if (!isOwner && !caller.role.scopes.includes("board:read")) fail("missing scope board:read");
+    const thread = findBoardThread(String(args.id ?? ""));
+    return { thread: summarizeThread(thread), messages: thread.messages };
+  },
+  "board.create": (args) => {
+    const caller = boardCaller();
+    if (!isOwner && !caller.role.scopes.includes("board:write")) fail("missing scope board:write");
+    const subject = String(args.subject ?? "").trim();
+    const body = String(args.body ?? "").trim();
+    if (!subject) fail("subject is required");
+    if (!body) fail("body is required");
+    if (subject.length > BOARD_LIMITS.maxSubjectChars) fail(`subject exceeds ${BOARD_LIMITS.maxSubjectChars} characters`);
+    if (body.length > BOARD_LIMITS.maxBodyChars) fail(`body exceeds ${BOARD_LIMITS.maxBodyChars} characters`);
+    checkBoardSecret(`${subject}\n${body}`);
+
+    const rawProject = String(args.project_id ?? args.project ?? "").trim();
+    let projectID = "";
+    if (rawProject) {
+      const found = projects.find((p) => p.id === rawProject || p.name.toLowerCase() === rawProject.toLowerCase()) ?? fail("project not found");
+      if (found.personal) fail("the Personal project cannot be used on the message board");
+      projectID = found.id;
+    }
+
+    const rawSkill = String(args.skill ?? "").trim();
+    if (rawSkill) {
+      const foundSkill = skills.find((s) => s.name === rawSkill || s.id === rawSkill) ?? fail("skill not found");
+      if (personalIDs().has(foundSkill.project_id)) fail("skills in the Personal project cannot be referenced on the message board");
+    }
+
+    const rawTargets = Array.isArray(args.to) ? args.to : [];
+    const targets = rawTargets.length > 0
+      ? rawTargets.map(resolveMockTarget)
+      : [{ kind: "channel" as const, value: "all", label: "#all" }];
+    if (targets.length > BOARD_LIMITS.maxTargetsPerThread) fail(`at most ${BOARD_LIMITS.maxTargetsPerThread} targets per thread`);
+
+    const stamp = new Date().toISOString();
+    const seq = nextBoardSeq();
+    const threadID = mockHexId("thr");
+    const message: BoardMessage = {
+      id: mockHexId("msg"),
+      thread_id: threadID,
+      reply_to_id: "",
+      kind: "message",
+      body,
+      author: { ...caller.actor, agent: String(args.agent ?? "") },
+      return_repo: normalizeBoardRepo(String(args.repo ?? "")),
+      return_branch: String(args.branch ?? "").trim(),
+      return_ref: String(args.return_ref ?? "").trim(),
+      seq,
+      created_at: stamp,
+    };
+    const thread: MockBoardThread = {
+      id: threadID,
+      project_id: projectID,
+      subject,
+      kind: (String(args.kind ?? "handoff") as BoardKind),
+      status: "open",
+      priority: (String(args.priority ?? "normal") as BoardPriority),
+      repo: normalizeBoardRepo(String(args.repo ?? "")),
+      branch: String(args.branch ?? "").trim(),
+      pr_url: String(args.pr_url ?? "").trim(),
+      skill_name: rawSkill,
+      author: message.author,
+      targets,
+      claimed_by: null,
+      resolved_by: "",
+      resolved_at: null,
+      resolution_note: "",
+      seq,
+      created_at: stamp,
+      updated_at: stamp,
+      messages: [message],
+    };
+    boardThreadsData.unshift(thread);
+    boardReads.set(`${caller.readerKey}:${thread.id}`, seq);
+    return { thread: summarizeThread(thread), message };
+  },
+  "board.reply": (args) => {
+    const caller = boardCaller();
+    if (!isOwner && !caller.role.scopes.includes("board:write")) fail("missing scope board:write");
+    const thread = findBoardThread(String(args.thread_id ?? ""));
+    const body = String(args.body ?? "").trim();
+    if (!body) fail("body is required");
+    if (body.length > BOARD_LIMITS.maxBodyChars) fail(`body exceeds ${BOARD_LIMITS.maxBodyChars} characters`);
+    const note = String(args.resolution_note ?? "").trim();
+    checkBoardSecret(`${body}\n${note}`);
+
+    const stamp = new Date().toISOString();
+    const addTargets = Array.isArray(args.add_targets) ? args.add_targets.map(resolveMockTarget) : [];
+    const addedLabels: string[] = [];
+    for (const target of addTargets) {
+      if (!thread.targets.some((t) => t.kind === target.kind && t.value.toLowerCase() === target.value.toLowerCase())) {
+        thread.targets.push(target);
+        addedLabels.push(target.label || target.value);
+      }
+    }
+    if (addedLabels.length > 0) {
+      const sysSeq = nextBoardSeq();
+      thread.messages.push({
+        id: mockHexId("msg"),
+        thread_id: thread.id,
+        reply_to_id: "",
+        kind: "system",
+        body: `Added ${addedLabels.join(", ")} by ${caller.email}`,
+        author: caller.actor,
+        return_repo: "",
+        return_branch: "",
+        return_ref: "",
+        seq: sysSeq,
+        created_at: stamp,
+      });
+    }
+
+    const seq = nextBoardSeq();
+    const message: BoardMessage = {
+      id: mockHexId("msg"),
+      thread_id: thread.id,
+      reply_to_id: String(args.reply_to_id ?? ""),
+      kind: "message",
+      body,
+      author: { ...caller.actor, agent: String(args.agent ?? "") },
+      return_repo: normalizeBoardRepo(String(args.return_repo ?? "")),
+      return_branch: String(args.return_branch ?? "").trim(),
+      return_ref: String(args.return_ref ?? "").trim(),
+      seq,
+      created_at: stamp,
+    };
+    thread.messages.push(message);
+    thread.seq = seq;
+    thread.updated_at = stamp;
+
+    if (args.resolve) {
+      const resSeq = nextBoardSeq();
+      thread.status = "resolved";
+      thread.resolved_by = caller.email;
+      thread.resolved_at = stamp;
+      thread.resolution_note = note;
+      thread.seq = resSeq;
+      thread.messages.push({
+        id: mockHexId("msg"),
+        thread_id: thread.id,
+        reply_to_id: "",
+        kind: "system",
+        body: `Resolved by ${caller.email}${note ? ` — "${note}"` : ""}`,
+        author: caller.actor,
+        return_repo: "",
+        return_branch: "",
+        return_ref: "",
+        seq: resSeq,
+        created_at: stamp,
+      });
+    }
+
+    boardReads.set(`${caller.readerKey}:${thread.id}`, thread.seq);
+    return { thread: summarizeThread(thread), message };
+  },
+  "board.updateStatus": (args) => {
+    const caller = boardCaller();
+    if (!isOwner && !caller.role.scopes.includes("board:write")) fail("missing scope board:write");
+    const thread = findBoardThread(String(args.thread_id ?? ""));
+    const action = String(args.action ?? "");
+    const note = String(args.note ?? "").trim();
+    if (note) checkBoardSecret(note);
+    const stamp = new Date().toISOString();
+    let systemBody = "";
+
+    if (action === "claim") {
+      if (thread.status === "claimed" && thread.claimed_by && thread.claimed_by.email !== caller.email && !thread.claimed_by.stale && !args.force) {
+        fail(`thread is already claimed by ${thread.claimed_by.email}${thread.claimed_by.key_name ? ` (key ${thread.claimed_by.key_name})` : ""}`);
+      }
+      const ttl = Number(args.claim_ttl_minutes ?? BOARD_LIMITS.defaultClaimTTLMinutes);
+      thread.status = "claimed";
+      thread.claimed_by = {
+        ...caller.actor,
+        agent: String(args.agent ?? ""),
+        at: stamp,
+        expires_at: ttl > 0 ? new Date(Date.now() + ttl * 60_000).toISOString() : null,
+        stale: false,
+      };
+      systemBody = `Claimed by ${caller.email}${note ? ` — "${note}"` : ""}`;
+    } else if (action === "release") {
+      if (thread.claimed_by && thread.claimed_by.email !== caller.email && thread.author.id !== caller.actor_id && !isOwner) {
+        fail("only the claimer, author, or workspace owner can release a claim");
+      }
+      thread.status = "open";
+      thread.claimed_by = null;
+      systemBody = `Released claim by ${caller.email}${note ? ` — "${note}"` : ""}`;
+    } else if (action === "resolve") {
+      thread.status = "resolved";
+      thread.resolved_by = caller.email;
+      thread.resolved_at = stamp;
+      thread.resolution_note = note;
+      systemBody = `Resolved by ${caller.email}${note ? ` — "${note}"` : ""}`;
+    } else if (action === "reopen") {
+      thread.status = "open";
+      thread.claimed_by = null;
+      thread.resolved_by = "";
+      thread.resolved_at = null;
+      thread.resolution_note = "";
+      systemBody = `Reopened by ${caller.email}${note ? ` — "${note}"` : ""}`;
+    } else if (action === "archive") {
+      if (thread.author.id !== caller.actor_id && !isOwner) {
+        fail("only the thread author or workspace owner can archive a thread");
+      }
+      thread.status = "archived";
+      systemBody = `Archived by ${caller.email}`;
+    } else {
+      fail(`unknown status action: ${action}`);
+    }
+
+    const seq = nextBoardSeq();
+    const systemMessage: BoardMessage = {
+      id: mockHexId("msg"),
+      thread_id: thread.id,
+      reply_to_id: "",
+      kind: "system",
+      body: systemBody,
+      author: caller.actor,
+      return_repo: "",
+      return_branch: "",
+      return_ref: "",
+      seq,
+      created_at: stamp,
+    };
+    thread.messages.push(systemMessage);
+    thread.seq = seq;
+    thread.updated_at = stamp;
+    boardReads.set(`${caller.readerKey}:${thread.id}`, seq);
+    return { thread: summarizeThread(thread), system_message: systemMessage };
+  },
+  "board.markRead": (args) => {
+    const caller = boardCaller();
+    if (!isOwner && !caller.role.scopes.includes("board:read")) fail("missing scope board:read");
+    let updated = 0;
+    const mark = (thread: MockBoardThread, upTo?: number) => {
+      const targetSeq = Math.min(thread.seq, upTo && upTo > 0 ? upTo : thread.seq);
+      const prev = boardReads.get(`${caller.readerKey}:${thread.id}`) ?? 0;
+      if (targetSeq > prev) {
+        boardReads.set(`${caller.readerKey}:${thread.id}`, targetSeq);
+        updated += 1;
+      }
+    };
+    if (args.all_for_me) {
+      for (const thread of boardThreadsData.filter(canSeeBoardThread)) {
+        if (isForMe(summarizeThread(thread))) mark(thread);
+      }
+    } else {
+      const ids = [
+        ...(args.thread_id ? [String(args.thread_id)] : []),
+        ...(Array.isArray(args.thread_ids) ? args.thread_ids.map(String) : []),
+      ];
+      for (const tid of ids) {
+        const thread = boardThreadsData.find((t) => t.id === tid && canSeeBoardThread(t));
+        if (thread) mark(thread, Number(args.up_to_seq ?? 0));
+      }
+    }
+    const unreadForMe = boardThreadsData
+      .filter(canSeeBoardThread)
+      .map(summarizeThread)
+      .filter((t) => isForMe(t) && t.unread).length;
+    return { updated, unread_for_me: unreadForMe };
+  },
+  "board.delete": (args) => {
+    const caller = boardCaller();
+    if (!isOwner || !caller.role.scopes.includes("board:write")) fail("only the workspace owner can delete board threads");
+    const threadID = String(args.thread_id ?? "");
+    const messageID = String(args.message_id ?? "");
+    const index = boardThreadsData.findIndex((t) => t.id === threadID);
+    if (index < 0) fail("thread not found");
+    if (messageID) {
+      const thread = boardThreadsData[index];
+      const msgIndex = thread.messages.findIndex((m) => m.id === messageID);
+      if (msgIndex < 0) fail("message not found");
+      thread.messages.splice(msgIndex, 1);
+      thread.seq = nextBoardSeq();
+    } else {
+      boardThreadsData.splice(index, 1);
+      nextBoardSeq();
+    }
+    return { deleted: true };
+  },
 };
 
 class MockVaultClient extends VaultClient {
