@@ -6,7 +6,7 @@ import (
 )
 
 var helpGroups = map[string]bool{
-	"auth": true, "skills": true, "api-keys": true, "credentials": true, "startup": true, "projects": true,
+	"auth": true, "skills": true, "api-keys": true, "credentials": true, "startup": true, "projects": true, "roles": true, "team": true,
 }
 
 // handleHelpRequest resolves help before command dispatch, so asking for help
@@ -96,6 +96,8 @@ SECRETS & ACCESS
   auth           Log in, check status, or log out
   credentials    List, store, or inject credentials
   api-keys       List or revoke API keys
+  roles          Inspect or manage access roles and grants
+  team           List, invite, assign roles to, or remove team members
 
 CLI
   update         Update whagons-dev
@@ -115,7 +117,7 @@ user-owned skill directory.
 const helpTopics = `Available help topics
 
   setup  update  startup  daemon  auth  skills  projects  api-keys  credentials
-  targets  environment  examples  version  all
+  roles  team  targets  environment  examples  version  all
 
 Use: whagons-dev help <topic>
      whagons-dev help <group> <command>
@@ -224,6 +226,37 @@ const apiKeysHelp = `API KEY COMMANDS
 Create new keys through a Google-verified session in the Skills Vault.
 `
 
+const rolesHelp = `ROLE COMMANDS
+
+  whagons-dev roles list
+  whagons-dev roles show [<role-name-or-id>]
+  whagons-dev roles create <name> [--description TEXT] [--scope SCOPE]
+      [--skill NAME] [--credential NAME] [--project NAME]
+      [--all-skills] [--all-credentials]
+  whagons-dev roles grant <role> [--scope SCOPE] [--skill NAME]
+      [--credential NAME] [--project NAME] [--all-skills] [--all-credentials]
+  whagons-dev roles revoke <role> [--scope SCOPE] [--skill NAME]
+      [--credential NAME] [--project NAME] [--all-skills] [--all-credentials]
+  whagons-dev roles delete <role>
+
+Members see their own effective role. Workspace owners with a full-access key
+can list all roles, create or delete custom roles, and grant or revoke skills,
+credentials, projects, and scopes. Granting a skill or credential adds the
+matching read scope automatically.
+`
+
+const teamHelp = `TEAM COMMANDS
+
+  whagons-dev team list
+  whagons-dev team invite <email> --role <role-name-or-id>
+  whagons-dev team assign <member-id-or-email> <role-name-or-id>
+  whagons-dev team remove <member-id-or-email>
+
+Workspace owners with a full-access key can list active members and pending
+invitations with their roles, invite members, reassign roles, or remove
+members (which immediately revokes their sessions and API keys).
+`
+
 const startupHelp = `STARTUP COMMANDS
 
   whagons-dev startup install
@@ -279,6 +312,22 @@ const fullReference = `ALL COMMANDS
   whagons-dev api-keys list
   whagons-dev api-keys revoke <id>
 
+  whagons-dev roles list
+  whagons-dev roles show [<role-name-or-id>]
+  whagons-dev roles create <name> [--description TEXT] [--scope SCOPE]
+      [--skill NAME] [--credential NAME] [--project NAME]
+      [--all-skills] [--all-credentials]
+  whagons-dev roles grant <role> [--scope SCOPE] [--skill NAME]
+      [--credential NAME] [--project NAME] [--all-skills] [--all-credentials]
+  whagons-dev roles revoke <role> [--scope SCOPE] [--skill NAME]
+      [--credential NAME] [--project NAME] [--all-skills] [--all-credentials]
+  whagons-dev roles delete <role>
+
+  whagons-dev team list
+  whagons-dev team invite <email> --role <role-name-or-id>
+  whagons-dev team assign <member-id-or-email> <role-name-or-id>
+  whagons-dev team remove <member-id-or-email>
+
   whagons-dev credentials list
   whagons-dev credentials set <name> [--summary TEXT] [--id ID] --value-stdin
   whagons-dev credentials delete <id>
@@ -294,6 +343,8 @@ var helpPages = map[string]string{
 	"auth":        authHelp,
 	"credentials": credentialsHelp,
 	"api-keys":    apiKeysHelp,
+	"roles":       rolesHelp,
+	"team":        teamHelp,
 	"startup":     startupHelp,
 	"setup": `SETUP
 
@@ -385,6 +436,12 @@ func init() {
 	}
 	for _, command := range []string{"list", "revoke"} {
 		helpPages["api-keys "+command] = apiKeysHelp
+	}
+	for _, command := range []string{"list", "show", "get", "create", "grant", "revoke", "delete"} {
+		helpPages["roles "+command] = rolesHelp
+	}
+	for _, command := range []string{"list", "invite", "assign", "remove"} {
+		helpPages["team "+command] = teamHelp
 	}
 	for _, command := range []string{"list", "set", "delete"} {
 		helpPages["credentials "+command] = credentialsHelp

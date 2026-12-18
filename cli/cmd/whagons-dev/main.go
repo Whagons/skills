@@ -85,6 +85,7 @@ type CredentialMeta struct {
 	Summary   string `json:"summary"`
 	CreatedAt string `json:"created_at"`
 	UpdatedAt string `json:"updated_at"`
+	ProjectID string `json:"project_id,omitempty"`
 }
 
 type Credential struct {
@@ -165,6 +166,14 @@ func run(args []string) error {
 	case "projects":
 		return withClient(func(client *Client, apiKey string, _ Config) error {
 			return runProjects(client, apiKey, command, rest)
+		})
+	case "roles":
+		return withClient(func(client *Client, apiKey string, _ Config) error {
+			return runRoles(client, apiKey, command, rest)
+		})
+	case "team":
+		return withClient(func(client *Client, apiKey string, _ Config) error {
+			return runTeam(client, apiKey, command, rest)
 		})
 	case "credentials":
 		return withClient(func(client *Client, apiKey string, _ Config) error {
