@@ -18,6 +18,7 @@ export function Sidebar({ showAccessLog, onNavigate }: { showAccessLog: boolean;
   const {
     me, activeTab, changeVaultTab, isWorkspaceOwner, projects, projectFilter, setProjectFilter,
     skills, credentials, teamMembers, activeAPIKeys, boardSupported, boardUnreadCount, boardThreads,
+    credentialVisibility, accessState,
   } = vault;
   const items: NavItem[] = [
     { tab: "skills", label: "Skills", icon: <BookOpenText size={15} />, count: skills.length },
@@ -35,17 +36,19 @@ export function Sidebar({ showAccessLog, onNavigate }: { showAccessLog: boolean;
     ...(isWorkspaceOwner ? [{ tab: "settings" as const, label: "Settings", icon: <Settings2 size={15} /> }] : []),
   ];
 
+  const sharedCredentials = useMemo(() => credentials.filter((credential) => credential.visibility !== "personal"), [credentials]);
   const counts = useMemo(() => {
     const result = new Map<string, number>();
-    const source = activeTab === "credentials" ? credentials : activeTab === "board" ? boardThreads : skills;
+    const source = activeTab === "credentials" ? sharedCredentials : activeTab === "board" ? boardThreads : skills;
     for (const item of source) {
       const id = item.project_id ?? "";
       result.set(id, (result.get(id) ?? 0) + 1);
     }
     return result;
-  }, [activeTab, credentials, boardThreads, skills]);
-  const totalCount = activeTab === "credentials" ? credentials.length : activeTab === "board" ? boardThreads.length : skills.length;
+  }, [activeTab, sharedCredentials, boardThreads, skills]);
+  const totalCount = activeTab === "credentials" ? sharedCredentials.length : activeTab === "board" ? boardThreads.length : skills.length;
   const projectScoped = activeTab === "skills" || activeTab === "credentials" || activeTab === "board";
+  const personalCredentials = activeTab === "credentials" && accessState?.credential_self_service && credentialVisibility === "personal";
 
   function openProject(id: string) {
     setProjectFilter(id);
@@ -89,7 +92,7 @@ export function Sidebar({ showAccessLog, onNavigate }: { showAccessLog: boolean;
         ))}
       </nav>
 
-      {projects ? (
+      {projects && !personalCredentials ? (
         <ProjectList
           projects={projects}
           counts={counts}

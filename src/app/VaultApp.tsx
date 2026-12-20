@@ -1,6 +1,7 @@
 // Signed-in vault: loads workspace data, exposes it through VaultContext and
 // renders the shell (sidebar, banners, toasts, command palette) around pages.
 import { useCallback, useEffect, useMemo, useState } from "react";
+import type { CredentialVisibility } from "../../shared/vault-api";
 import { Check, KeyRound, TerminalSquare, Users, X } from "lucide-react";
 import { api, backendFeatures, useConvex, useMutation, useSync } from "@backend";
 import { accessAPI, canAccess, type AccessState } from "../lib/access";
@@ -59,6 +60,7 @@ export function VaultApp({
 }) {
   const gonvex = useConvex();
   const [activeTab, setActiveTab] = useState<VaultTab>(() => readVaultTab(window.location.href));
+  const [credentialVisibility, setCredentialVisibility] = useState<CredentialVisibility>("personal");
   const [projectFilter, setProjectFilterState] = useState(() => readVaultProject(window.location.href));
   const [selectedSkillID, setSelectedSkillID] = useState(() => decodeURIComponent(window.location.hash.replace(/^#/, "")));
   const [selectedBoardThreadID, setSelectedBoardThreadID] = useState(() => readBoardThreadHash(window.location.href));
@@ -142,7 +144,10 @@ export function VaultApp({
       .map((row) => ({ id: row.id, email: row.email, created_at: row.created_at, status: "pending" as const })),
   ].sort((a, b) => b.created_at.localeCompare(a.created_at)), [memberRows, invitationRows]);
   const activeAPIKeys = apiKeys.filter((key) => !key.revoked_at && (!key.expires_at || new Date(key.expires_at).getTime() > Date.now()));
-  const permittedKeyScopes = isWorkspaceOwner ? cliScopes : accessState?.role.scopes ?? [];
+  const roleScopes = accessState?.role.scopes ?? [];
+  const permittedKeyScopes = isWorkspaceOwner ? cliScopes : accessState?.credential_self_service
+    ? [...new Set([...roleScopes, "credentials:read", "credentials:write"])]
+    : roleScopes;
 
   const createAPIKey = useMutation(api.apiKeys.create);
   const revokeAPIKey = useMutation(api.apiKeys.revoke);
@@ -331,6 +336,8 @@ export function VaultApp({
     skills,
     skillRows,
     credentials,
+    credentialVisibility,
+    setCredentialVisibility,
     apiKeys,
     activeAPIKeys,
     teamMembers,

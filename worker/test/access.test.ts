@@ -85,7 +85,7 @@ describe("roles and per-item grants", () => {
     const f = await fixture();
     await fails("skills.delete", { sessionToken: f.member, id: f.forbidden.id }, /does not allow/);
     await fails("agent.skills.upload", { apiKey: f.key.apiKey, name: "new-item", content: "new" }, "your role does not allow creating items");
-    await fails("apiKeys.create", { sessionToken: f.member, scopes: ["credentials:write"] }, "requested key permissions exceed your role");
+    await fails("apiKeys.create", { sessionToken: f.member, scopes: ["keys:revoke"] }, "requested key permissions exceed your role");
     await fails("access.saveRole", { sessionToken: f.member, role: f.role }, "only the workspace owner can manage roles");
     await fails("access.assignRole", { sessionToken: f.member, id: f.membership, role_id: "full" }, "only the workspace owner can assign roles");
     const other = await login("second-owner@fixtures.invalid", "999");

@@ -73,6 +73,18 @@ test("psql output with command tags parses; rollback SQL upserts every row", asy
   assert.match(toPostgresSQL(bundle), /'it''s'/);
 });
 
+test("legacy entries default to shared and personal entries stay out of the legacy rollback", async () => {
+  const fixture = await generateGonvexExport();
+  const legacy = fixture.exportDoc.tables.skill_credentials[0];
+  const personal = { ...legacy, id: "personal-only-fixture", created_by: "google:member", visibility: "personal" };
+  fixture.exportDoc.tables.skill_credentials.push(personal);
+  const { bundle, report } = transformExport(fixture.exportDoc, { allowPlaintext: true });
+  assert.deepEqual(report.problems, []);
+  assert.equal(bundle.tables.skill_credentials.find((row) => row.id === legacy.id).visibility, "shared");
+  assert.equal(bundle.tables.skill_credentials.find((row) => row.id === personal.id).visibility, "personal");
+  assert.doesNotMatch(toPostgresSQL(bundle), /personal-only-fixture/);
+});
+
 test("CLI writes 0600 bundles and stable digests", async () => {
   const dir = mkdtempSync(join(tmpdir(), "migrate-test-"));
   try {

@@ -697,6 +697,9 @@ func resolveCredentialSelectors(client *Client, apiKey string, selectors []strin
 		want := strings.TrimSpace(raw)
 		matched := ""
 		for _, c := range creds {
+			if c.Visibility == "personal" {
+				continue
+			}
 			if c.ID == want || unscopedSuffix(c.ID) == want || strings.EqualFold(c.Name, want) {
 				matched = c.ID
 				break
@@ -798,7 +801,7 @@ func ensureReadForWriteScopes(scopes []string) []string {
 	if containsString(scopes, "skills:write") {
 		scopes = addUnique(scopes, "skills:read")
 	}
-	if containsString(scopes, "credentials:write") {
+	if containsString(scopes, "credentials:write") || containsString(scopes, "credentials:manage-shared") {
 		scopes = addUnique(scopes, "credentials:read")
 	}
 	return scopes

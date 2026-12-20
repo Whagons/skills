@@ -14,6 +14,7 @@ const scopeLabels: [string, string][] = [
   ["skills:write", "Upload skills for review"],
   ["credentials:read", "Use credentials"],
   ["credentials:write", "Manage credentials"],
+  ["credentials:manage-shared", "Manage shared credentials"],
   ["board:read", "Read message board"],
   ["board:write", "Post & claim board threads"],
   ["keys:read", "List API keys"],
@@ -21,7 +22,7 @@ const scopeLabels: [string, string][] = [
 ];
 
 export function ApiKeysPage() {
-  const { sessionToken, activeAPIKeys, permittedKeyScopes, isWorkspaceOwner, runGuarded, notify, copyText } = useVault();
+  const { sessionToken, activeAPIKeys, permittedKeyScopes, isWorkspaceOwner, accessState, runGuarded, notify, copyText } = useVault();
   const createAPIKey = useMutation(api.apiKeys.create);
   const revokeAPIKey = useMutation(api.apiKeys.revoke);
   const [freshAPIKey, setFreshAPIKey] = useState("");
@@ -124,7 +125,7 @@ export function ApiKeysPage() {
             {scopeLabels.filter(([scope]) => permittedKeyScopes.includes(scope)).map(([scope, label]) => (
               <label key={scope} className="checkOption">
                 <input type="checkbox" checked={apiKeyScopes.includes(scope)} onChange={() => toggleAPIKeyScope(scope)} />
-                <span>{label}<small className="mono">{scope}</small></span>
+                <span>{scope === "credentials:write" && accessState?.credential_self_service && !isWorkspaceOwner ? "Write credentials within your access" : label}<small className="mono">{scope}</small></span>
               </label>
             ))}
           </fieldset>

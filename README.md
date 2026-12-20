@@ -63,15 +63,30 @@ If neither `SKILLS_ALLOWED_EMAILS` nor `SKILLS_ALLOWED_DOMAINS` is set, only the
 
 ## Roles and permissions
 
-In **Team & access**, choose **Create role**, name the role, and select its permissions. Skills and credentials each have **No access**, **Read**, and **Read & edit** levels. Choose individual items or **All**, which includes future items. Read access to a credential includes revealing and copying its secret. Editing includes deletion; creating new items requires All access for that resource type.
+In **Team & access**, choose **New role** and select the skills, projects, and shared credentials the role can access. **Reveal & use** grants shared reads. **Manage shared** also grants edits and deletions on selected items, and creation or promotion in granted projects. The workspace owner can manage all credentials.
+
+### Personal and shared credentials
+
+In the default workspace, open **Credentials → Personal → New personal credential**. Active members can create and manage their personal credentials. The workspace owner can see them too. **Credentials → Shared** shows the shared entries your role can use. Creating or promoting a shared credential, editing it, and deleting it require shared management authority even if you created it. Values stay masked until explicitly revealed or copied.
+
+Run `whagons-dev auth login` and choose **Authorize CLI** in the same workspace. The CLI shows visibility in `credentials list`; use `--visibility personal` or `--visibility shared` to filter. For example:
+
+```bash
+whagons-dev credentials set NAME --visibility personal --value-stdin
+whagons-dev credentials exec NAME --visibility personal -- <command>
+whagons-dev credentials set NEW_NAME --id ID --value-stdin
+whagons-dev credentials delete ID
+```
+
+With shared management authority, use the **Shared** tab to create an entry or **Promote to shared** when editing a personal entry. The CLI equivalents use `credentials set --visibility shared`, with the personal ID for a promotion. See the [role migration instructions](docs/cloudflare/API.md#retire-a-broad-credential-grant).
 
 ### Projects
 
-Every skill and credential belongs to one project. Each workspace starts with a shared **Whagons** project (existing items were moved there by the v2 schema migration) and a **Personal** project. Personal items are visible only to the workspace owner: they never appear in member lists, snapshots or CLI syncs, all-items grants do not reach them, and they cannot be granted to a role. The owner's own keys still sync them.
+Every skill and credential belongs to one project. Each workspace starts with a shared **Whagons** project (existing items were moved there by the v2 schema migration) and a **Personal** project. Items in the legacy owner-only **Personal** project stay owner-only and cannot be granted to a role. The **Personal** credentials tab uses per-member visibility within the default workspace. The owner's own keys still sync them.
 
 A role can grant whole projects as well as individual items. A project grant covers items added to the project later; **All** covers every shared project but never Personal. Members see only projects their role reaches. The owner creates, renames and deletes (empty) projects and moves items between them; `whagons-dev projects list` and `whagons-dev skills move <skill> <project>` do the same from the CLI.
 
-Select a role when inviting a Google account. Use the role selector beside an active member or pending invitation to change it. Changes also restrict previously created API keys on their next request. Members can create keys only within their current role and can always view and revoke their own keys. Separate permissions control viewing and revoking other workspace keys. Only the workspace owner can invite people, assign roles, or edit roles.
+Select a role when inviting a Google account. Use the role selector beside an active member or pending invitation to change it. Changes also restrict previously created API keys on their next request. Members can create keys for their current role and their own credential access, and can always view and revoke their own keys. Separate permissions control viewing and revoking other workspace keys. Only the workspace owner can invite people, assign roles, or edit roles.
 
 Existing memberships and pending invitations retain **Full access** during migration. New invitations require an explicit role choice. Full access is a built-in role; ownership and team administration remain with the owner. Assigned roles cannot be deleted until their members and pending invitations are reassigned.
 

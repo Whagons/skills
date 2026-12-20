@@ -135,7 +135,7 @@ export function TeamPage({ dropInvitation }: { dropInvitation: (id: string) => v
           <div className="yourRole">
             <span className="roleBadge"><ShieldCheck size={13} /> {accessState.role.name}</span>
             <span>{resourceSummary(accessState.role, "skills")}</span>
-            <span>{resourceSummary(accessState.role, "credentials")}</span>
+            <span>{resourceSummary(accessState.role, "credentials", accessState.credential_self_service)}</span>
           </div>
           <p className="fieldHint">Contact the workspace owner to change your access.</p>
         </Section>
@@ -167,14 +167,14 @@ export function TeamPage({ dropInvitation }: { dropInvitation: (id: string) => v
         {isWorkspaceOwner ? (
           <form className="inviteForm" onSubmit={(event) => void submitInvite(event)}>
             <input className="ui-input" value={inviteEmail} onChange={(event) => setInviteEmail(event.target.value)} placeholder="teammate@whagons.com" type="email" aria-label="Email address" required />
-            <RolePicker label="Role" value={inviteRoleID} roles={accessState?.roles ?? []} disabled={!accessState || inviteBusy} onChange={setInviteRoleID} />
+            <RolePicker label="Role" value={inviteRoleID} roles={accessState?.roles ?? []} credentialSelfService={accessState?.credential_self_service} disabled={!accessState || inviteBusy} onChange={setInviteRoleID} />
             <Button type="submit" variant="default" disabled={!inviteRoleID || !accessState || inviteBusy}>
               <Plus size={14} />
               {inviteBusy ? "Inviting…" : "Invite"}
             </Button>
             <p className="fieldHint inviteHint">
               The vault does not send email. After inviting, use Copy invite and send the instructions yourself.
-              {accessState?.roles.filter(role => role.id === inviteRoleID).map(role => <span key={role.id}> {role.name}: {resourceSummary(role, "skills")}; {resourceSummary(role, "credentials")}.</span>)}
+              {accessState?.roles.filter(role => role.id === inviteRoleID).map(role => <span key={role.id}> {role.name}: {resourceSummary(role, "skills")}; {resourceSummary(role, "credentials", accessState.credential_self_service)}.</span>)}
             </p>
           </form>
         ) : null}
@@ -199,6 +199,7 @@ export function TeamPage({ dropInvitation }: { dropInvitation: (id: string) => v
                     label={`Role for ${member.email}`}
                     value={accessState?.assignments[member.id] ?? ""}
                     roles={accessState?.roles ?? []}
+                    credentialSelfService={accessState?.credential_self_service}
                     disabled={!accessState || !!savingMemberID}
                     placeholder={accessError ? "Could not load role" : accessState ? "Choose a role" : "Loading roles…"}
                     onChange={(roleID) => void changeRole(member, roleID)}

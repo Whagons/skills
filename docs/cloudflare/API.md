@@ -72,9 +72,15 @@ Prefer `whagons-dev credentials exec <name> -- <command>` over calling
 
 ## Agent functions (API key)
 
-The effective permission for any API key call is the key's scopes, intersected
-with the creator's current role, intersected with per-item grants. All three
-are checked on every call.
+API calls check the key's explicit scopes and the caller's current access on
+every request. Every active member can create personal credentials, visible
+only to the verified creator and the workspace owner. Shared credentials
+retain their existing read grants. Managing shared entries requires workspace
+ownership or a role with `credentials:manage-shared` and a grant covering the
+item or project. A member's CLI key also needs the explicit
+`credentials:manage-shared` scope for shared writes, in addition to
+`credentials:write`. Owner keys retain their existing explicit read and write
+requirements.
 
 | Function | Scope | Arguments | Result |
 | --- | --- | --- | --- |
@@ -82,14 +88,37 @@ are checked on every call.
 | `agent.skills.get` | `skills:read` | `id` or `name` | the list record plus `content` (published only) |
 | `agent.skills.upload` | `skills:write` | `name`, `content`, optional `id`, `summary`, `publish`, `project` (name or id; also `project_id`), `resolves` (feedback ids) | skill plus `warnings: string[]`. `publish: true` from an owner-created key goes live; anything else is a pending proposal. Members cannot change a published skill. Passes the publish gate (below). `resolves` marks those reports on this skill fixed in the same write (published writes only; a proposal returns a warning instead). |
 | `agent.skills.delete` | `skills:write` | `id` | `{deleted}`. Owner-created keys only. |
-| `agent.credentials.list` | `credentials:read` | — | `[{id, name, summary, created_at, updated_at, project_id}]` (never values) |
-| `agent.credentials.get` | `credentials:read` | `id` or `name` | `{id, name, summary, value, created_at, updated_at}`. Every call is audited, including denials. |
-| `agent.credentials.save` | `credentials:write` | `name`, `value`, optional `id`, `summary`, `project` | metadata. Creating a new credential requires access to all credentials or a grant on the target project. Names are unique per workspace, case-insensitive. |
+| `agent.credentials.list` | `credentials:read` | optional `visibility` (`personal` or `shared`) | metadata, including visibility. |
+| `agent.credentials.get` | `credentials:read` | `id` or `name`, optional `visibility` | metadata plus value. Name lookup favors an authorized shared entry, then the caller’s personal entry. The owner can use IDs to access other members’ personal entries. Every read is audited. |
+| `agent.credentials.save` | `credentials:write` | `name`, `value`, optional `id`, `summary`, `visibility`, `project`, `create_only` | metadata. New entries default to personal for members and shared for owners. Set `visibility: "shared"` with a personal ID to promote it. Names are case-insensitive and unique within each creator’s personal entries or across the shared workspace. |
 | `agent.credentials.delete` | `credentials:write` | `id` | `{deleted}` |
 | `agent.apiKeys.list` | `keys:read` | — | `[{id, name, prefix, created_at, expires_at, revoked_at?, scopes, created_by?}]` |
 | `agent.apiKeys.verify` | any | — | `{deleted: true}` if the key is valid |
 | `agent.apiKeys.revoke` | `keys:revoke` | `id` | `{deleted}` |
 | `agent.apiKeys.revokeSelf` | any | — | `{deleted}` (revokes the calling key) |
+
+### Retire a broad credential grant
+
+The schema migration classifies existing credentials as shared. Creator
+attribution alone does not prove an entry was personal. The legacy owner-only
+**Personal** project keeps its existing owner-only access. Existing shared read
+grants carry forward, and a legacy credential write grant does not confer the
+new shared-management authority.
+
+After deployment, the owner can assign Matthias a dedicated role in
+**Team & access**. Carry over his existing skills, board, and key permissions
+and any project grants they depend on. Choose **Reveal & use** for the shared
+credentials he still needs, or **Own credentials** if he needs no shared reads.
+When enabling shared reads, review project grants because they also grant
+access to shared credentials in those projects. Use **Manage shared** only
+where shared management is explicitly intended. If his CLI key lacks a
+personal read or write scope, reauthorize it from the normal CLI login.
+
+Verify that a dummy personal credential can be created, used, and removed in
+**Credentials → Personal** and through the CLI. Verify any retained shared
+read with the existing consumer. The owner can continue rotating legacy
+entries. If a consumer should use a new personal entry, update that consumer
+to select it explicitly before retiring its shared entry.
 
 There is deliberately no `agent.apiKeys.create`: a leaked key cannot mint
 keys that outlive its own revocation.

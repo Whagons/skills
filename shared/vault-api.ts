@@ -45,10 +45,14 @@ export type SkillSyncRow = {
   approved_at: string | null; approved_by: string; project_id: string; word_count: number; open_feedback: number;
 };
 
-export type CredentialMeta = { id: string; name: string; summary: string; created_at: string; updated_at: string; project_id: string };
+export type CredentialVisibility = "personal" | "shared";
+export type CredentialMeta = {
+  id: string; name: string; summary: string; created_at: string; updated_at: string; project_id: string;
+  visibility?: CredentialVisibility;
+};
 
 // credentials.sync (owner) and access.snapshot vault.credentials (member) rows.
-export type CredentialSyncRow = CredentialMeta & { owner_id: string };
+export type CredentialSyncRow = CredentialMeta & { owner_id: string; can_manage?: boolean; creator_label?: string };
 
 // skills.save / agent.skills.upload result. `warnings` is always present
 // (empty when the publish gate had nothing to say).

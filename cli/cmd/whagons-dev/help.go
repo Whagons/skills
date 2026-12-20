@@ -213,10 +213,12 @@ set-key with stdin for headless environments so keys do not enter shell history.
 
 const credentialsHelp = `CREDENTIAL COMMANDS
 
-  whagons-dev credentials list
-  whagons-dev credentials set <name> [--summary TEXT] [--id ID] --value-stdin
+  whagons-dev credentials list [--visibility personal|shared]
+  whagons-dev credentials set <name> [--summary TEXT] [--id ID]
+                                  [--visibility personal|shared] [--project PROJECT] --value-stdin
   whagons-dev credentials delete <id>
-  whagons-dev credentials exec <name> [--via file|stdin|env] [--prefix PREFIX]
+  whagons-dev credentials exec <name-or-id> [--by-id] [--visibility personal|shared]
+                                   [--via file|stdin|env] [--prefix PREFIX]
       [--inherit-env NAME[,NAME...]] -- <command> [args...]
 
 Exec uses a temporary private file by default and sets WHAGONS_CREDENTIAL_FILE.
@@ -368,10 +370,12 @@ const fullReference = `ALL COMMANDS
   whagons-dev team assign <member-id-or-email> <role-name-or-id>
   whagons-dev team remove <member-id-or-email>
 
-  whagons-dev credentials list
-  whagons-dev credentials set <name> [--summary TEXT] [--id ID] --value-stdin
+  whagons-dev credentials list [--visibility personal|shared]
+  whagons-dev credentials set <name> [--summary TEXT] [--id ID]
+                                  [--visibility personal|shared] [--project PROJECT] --value-stdin
   whagons-dev credentials delete <id>
-  whagons-dev credentials exec <name> [--via file|stdin|env] [--prefix PREFIX]
+  whagons-dev credentials exec <name-or-id> [--by-id] [--visibility personal|shared]
+                                   [--via file|stdin|env] [--prefix PREFIX]
       [--inherit-env NAME[,NAME...]] -- <command> [args...]
 
   whagons-dev board inbox [--unread] [--all] [--kind KIND] [--repo REPO]

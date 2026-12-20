@@ -1,4 +1,5 @@
 import { createContext, useContext } from "react";
+import type { CredentialVisibility } from "../../shared/vault-api";
 import type { AccessState } from "../lib/access";
 import type { Project } from "../lib/projects";
 import type {
@@ -20,6 +21,8 @@ export type Vault = {
   skills: SkillMeta[];
   skillRows: SkillRow[];
   credentials: CredentialMeta[];
+  credentialVisibility: CredentialVisibility;
+  setCredentialVisibility: (visibility: CredentialVisibility) => void;
   apiKeys: APIKeyRecord[];
   activeAPIKeys: APIKeyRecord[];
   teamMembers: TeamMember[];

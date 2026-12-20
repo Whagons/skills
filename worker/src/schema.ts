@@ -236,6 +236,18 @@ export const MIGRATIONS: string[][] = [
         and exists (select 1 from json_each(policy, '$.scopes') where value = 'skills:write')
         and not exists (select 1 from json_each(policy, '$.scopes') where value = 'board:write')`,
   ],
+  // v4: rows created before this migration have no verified creator.
+  [
+    `alter table skill_credentials add column created_by text not null default ''`,
+  ],
+  // v5: pre-existing rows stay shared. Personal names belong to the creator.
+  [
+    `alter table skill_credentials add column visibility text not null default 'shared'
+       check (visibility = 'shared' or (visibility = 'personal' and created_by <> ''))`,
+    `drop index skill_credentials_unique_owner_name`,
+    `create unique index skill_credentials_shared_name on skill_credentials(owner_id, name_key) where visibility = 'shared'`,
+    `create unique index skill_credentials_personal_name on skill_credentials(owner_id, created_by, name_key) where visibility = 'personal'`,
+  ],
 ];
 
 // Tables carried in import/export bundles, plus the derived columns the vault

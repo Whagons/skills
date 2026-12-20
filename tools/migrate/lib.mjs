@@ -36,7 +36,7 @@ export const TABLES = {
   },
   skill_credentials: {
     key: "id",
-    columns: { id: "text", owner_id: "text", name: "text", summary: "text", secret_value: "text", created_at: "time", updated_at: "time" },
+    columns: { id: "text", owner_id: "text", name: "text", summary: "text", secret_value: "text", created_at: "time", updated_at: "time", created_by: "text", visibility: "text" },
   },
   skill_workspace_members: {
     key: "id",
@@ -82,6 +82,7 @@ export function canonicalRow(table, row) {
     } else if (kind === "timeNull") out[column] = normalizeTime(value);
     else out[column] = value === null || value === undefined ? "" : String(value);
   }
+  if (table === "skill_credentials" && !out.visibility) out.visibility = "shared";
   return out;
 }
 
@@ -183,7 +184,8 @@ export function transformExport(input, options = {}) {
     }
     if (duplicates) problems.push(`${table}: ${duplicates} duplicate ${label}`);
   };
-  uniqueBy("skill_credentials", [(r) => r.owner_id, (r) => r.name.trim().toLowerCase()], "credential name(s) in one workspace");
+  uniqueBy("skill_credentials", [(r) => r.owner_id, (r) => r.visibility, (r) => r.visibility === "personal" ? r.created_by : "",
+    (r) => r.name.trim().toLowerCase()], "credential name(s) in one namespace");
   uniqueBy("skill_api_keys", [(r) => r.key_hash], "key hash(es)");
   uniqueBy("skill_sessions", [(r) => r.token_hash], "token hash(es)");
   uniqueBy("skill_workspace_members", [(r) => r.workspace_owner_id, (r) => r.email], "member email(s) in one workspace");
@@ -196,6 +198,9 @@ export function transformExport(input, options = {}) {
   }
   const formats = {};
   for (const row of tables.skill_credentials) {
+    if (row.visibility !== "shared" && !(row.visibility === "personal" && row.created_by)) {
+      problems.push("skill_credentials: invalid visibility or missing personal creator");
+    }
     const format = credentialFormat(row.secret_value);
     formats[format] = (formats[format] ?? 0) + 1;
     if (format === "plaintext" && !options.allowPlaintext) {
@@ -259,8 +264,9 @@ export function toPostgresSQL(bundle) {
   const lines = ["begin;"];
   for (const table of TABLE_NAMES) {
     const spec = TABLES[table];
-    const columns = Object.keys(spec.columns);
-    const rows = canonicalTable(table, bundle.tables?.[table] ?? []);
+    // Never export personal credentials into the legacy shared-only table.
+    const columns = Object.keys(spec.columns).filter((column) => table !== "skill_credentials" || !["created_by", "visibility"].includes(column));
+    const rows = canonicalTable(table, bundle.tables?.[table] ?? []).filter((row) => table !== "skill_credentials" || row.visibility === "shared");
     for (const row of rows) {
       const values = columns.map((column) => sqlLiteral(row[column], spec.columns[column]));
       const updates = columns.filter((column) => column !== spec.key).map((column) => `${column} = excluded.${column}`);
