@@ -83,12 +83,13 @@ type APIKeyRecord struct {
 }
 
 type CredentialMeta struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Summary   string `json:"summary"`
-	CreatedAt string `json:"created_at"`
-	UpdatedAt string `json:"updated_at"`
-	ProjectID string `json:"project_id,omitempty"`
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Summary    string `json:"summary"`
+	CreatedAt  string `json:"created_at"`
+	UpdatedAt  string `json:"updated_at"`
+	ProjectID  string `json:"project_id,omitempty"`
+	Visibility string `json:"visibility,omitempty"`
 }
 
 type Credential struct {
@@ -102,6 +103,8 @@ type DeleteResult struct {
 
 type credentialExecOptions struct {
 	Name       string
+	ByID       bool
+	Visibility string
 	Command    []string
 	Prefix     string
 	Via        string
@@ -573,12 +576,25 @@ func parseInterspersed(fs *flag.FlagSet, args []string) error {
 func runCredentials(client *Client, apiKey, command string, args []string) error {
 	switch command {
 	case "list":
+		fs := flag.NewFlagSet("credentials list", flag.ContinueOnError)
+		visibility := fs.String("visibility", "", "personal or shared")
+		if err := fs.Parse(args); err != nil {
+			return err
+		}
+		params := map[string]any{"apiKey": apiKey}
+		if *visibility != "" {
+			params["visibility"] = *visibility
+		}
 		var credentials []CredentialMeta
-		if err := client.Query("agent.credentials.list", map[string]any{"apiKey": apiKey}, &credentials); err != nil {
+		if err := client.Query("agent.credentials.list", params, &credentials); err != nil {
 			return err
 		}
 		for _, credential := range credentials {
-			fmt.Printf("%s\t%s\t%s\n", credential.Name, credential.ID, credential.Summary)
+			fmt.Printf("%s\t%s\t%s", credential.Name, credential.ID, credential.Summary)
+			if credential.Visibility != "" {
+				fmt.Printf("\t%s", credential.Visibility)
+			}
+			fmt.Println()
 		}
 		return nil
 	case "set":
@@ -586,6 +602,8 @@ func runCredentials(client *Client, apiKey, command string, args []string) error
 		summary := fs.String("summary", "", "credential summary")
 		valueStdin := fs.Bool("value-stdin", false, "read secret value from stdin")
 		id := fs.String("id", "", "credential id")
+		visibility := fs.String("visibility", "", "personal or shared")
+		project := fs.String("project", "", "destination project for a shared credential")
 		if err := parseInterspersed(fs, args); err != nil {
 			return err
 		}
@@ -599,18 +617,21 @@ func runCredentials(client *Client, apiKey, command string, args []string) error
 		if err != nil {
 			return err
 		}
-		credentialID := *id
-		if credentialID == "" {
-			credentialID = "credential-" + fs.Arg(0)
-		}
-		var meta CredentialMeta
-		if err := client.Mutation("agent.credentials.save", map[string]any{
+		params := map[string]any{
 			"apiKey":  apiKey,
-			"id":      credentialID,
+			"id":      *id,
 			"name":    fs.Arg(0),
 			"summary": *summary,
 			"value":   string(value),
-		}, &meta); err != nil {
+		}
+		if *visibility != "" {
+			params["visibility"] = *visibility
+		}
+		if *project != "" {
+			params["project"] = *project
+		}
+		var meta CredentialMeta
+		if err := client.Mutation("agent.credentials.save", params, &meta); err != nil {
 			return err
 		}
 		fmt.Printf("Stored %s\n", meta.Name)
@@ -635,7 +656,16 @@ func runCredentials(client *Client, apiKey, command string, args []string) error
 			return err
 		}
 		var credential Credential
-		if err := client.Query("agent.credentials.get", map[string]any{"apiKey": apiKey, "name": options.Name}, &credential); err != nil {
+		params := map[string]any{"apiKey": apiKey}
+		if options.ByID {
+			params["id"] = options.Name
+		} else {
+			params["name"] = options.Name
+		}
+		if options.Visibility != "" {
+			params["visibility"] = options.Visibility
+		}
+		if err := client.Query("agent.credentials.get", params, &credential); err != nil {
 			return err
 		}
 		childEnv, err := childEnvironment(options.InheritEnv)
@@ -1344,7 +1374,7 @@ func copyToClipboard(value string) error {
 func parseCredentialExec(args []string) (credentialExecOptions, error) {
 	var options credentialExecOptions
 	if len(args) == 0 {
-		return options, errors.New("usage: whagons-dev credentials exec <name> [--via file|stdin|env] [--prefix PREFIX] [--inherit-env NAME[,NAME...]] -- <command> [args...]")
+		return options, errors.New("usage: whagons-dev credentials exec <name-or-id> [--by-id] [--visibility personal|shared] [--via file|stdin|env] [--prefix PREFIX] [--inherit-env NAME[,NAME...]] -- <command> [args...]")
 	}
 	options.Name = args[0]
 	options.Via = "file"
@@ -1355,7 +1385,9 @@ func parseCredentialExec(args []string) (credentialExecOptions, error) {
 			break
 		}
 		switch args[i] {
-		case "--prefix", "--via", "--inherit-env":
+		case "--by-id":
+			options.ByID = true
+		case "--prefix", "--via", "--inherit-env", "--visibility":
 			if i+1 >= len(args) {
 				return options, fmt.Errorf("%s requires a value", args[i])
 			}
@@ -1365,6 +1397,8 @@ func parseCredentialExec(args []string) (credentialExecOptions, error) {
 				options.Prefix = value
 			case "--via":
 				options.Via = strings.ToLower(value)
+			case "--visibility":
+				options.Visibility = value
 			case "--inherit-env":
 				for _, name := range strings.Split(value, ",") {
 					if name = strings.TrimSpace(name); name != "" {
@@ -1378,7 +1412,7 @@ func parseCredentialExec(args []string) (credentialExecOptions, error) {
 		}
 	}
 	if sep == -1 || sep+1 >= len(args) {
-		return options, errors.New("usage: whagons-dev credentials exec <name> [--via file|stdin|env] [--prefix PREFIX] [--inherit-env NAME[,NAME...]] -- <command> [args...]")
+		return options, errors.New("usage: whagons-dev credentials exec <name-or-id> [--by-id] [--visibility personal|shared] [--via file|stdin|env] [--prefix PREFIX] [--inherit-env NAME[,NAME...]] -- <command> [args...]")
 	}
 	if options.Name == "" {
 		return options, errors.New("credential name is required")

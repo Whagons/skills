@@ -5,7 +5,10 @@ import type { AccessRole as WorkerAccessRole } from "../../shared/vault-api.ts";
 // backend, and Personal is never grantable. The editor always sends it, since
 // access.saveRole keeps the existing project grants when it is missing.
 export type AccessRole = Omit<WorkerAccessRole, "project_ids"> & { project_ids?: string[] };
-export type AccessState = { role: AccessRole; roles: AccessRole[]; assignments: Record<string, string>; credential_self_service?: boolean };
+export type AccessState = {
+  role: AccessRole; roles: AccessRole[]; assignments: Record<string, string>;
+  credential_self_service?: boolean; credential_shared_projects?: string[];
+};
 export const accessAPI = {
   snapshot: { kind: "action", path: "access.snapshot" },
   state: { kind: "query", path: "access.state" },
@@ -33,7 +36,7 @@ export function resourceSummary(role: AccessRole, kind: "skills" | "credentials"
   const items = `${all ? "All" : count} ${!all && count === 1 ? kind.slice(0, -1) : kind}`;
   const scope = projects ? `${projects} ${projects === 1 ? "project" : "projects"}${count ? ` + ${items}` : ""}` : items;
   if (kind === "credentials" && credentialSelfService) {
-    return `${scope} · ${role.scopes.includes("credentials:write") ? "create in granted projects" : "reveal & use"}`;
+    return `${scope} · ${role.scopes.includes("credentials:manage-shared") ? "manage shared" : "reveal & use"}`;
   }
   return `${scope}${role.scopes.includes(`${kind}:write`) ? " · can edit" : " · read only"}`;
 }

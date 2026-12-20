@@ -5,7 +5,7 @@ import { Dialog, Field, Section } from "./common";
 import { boardAccessSummary, newRole, resourceSummary, type AccessRole, type AccessState } from "../lib/access";
 import { grantableProjects, type Project } from "../lib/projects";
 
-type Resource = { id: string; name: string; summary: string; project_id?: string };
+type Resource = { id: string; name: string; summary: string; project_id?: string; visibility?: "personal" | "shared" };
 type Props = {
   state: AccessState | null;
   skills: Resource[];
@@ -23,7 +23,8 @@ function ResourcePicker({ kind, resources, role, projectNames, onChange, credent
   const allKey = kind === "skills" ? "all_skills" : "all_credentials";
   const idsKey = kind === "skills" ? "skill_ids" : "credential_ids";
   const read = role.scopes.includes(`${kind}:read`);
-  const write = role.scopes.includes(`${kind}:write`);
+  const writeScope = credentialSelfService ? "credentials:manage-shared" : `${kind}:write`;
+  const write = role.scopes.includes(writeScope);
   const selected = role[idsKey] ?? [];
   const grantedProjects = new Set(role.project_ids ?? []);
   const choices = [...resources, ...selected.filter(id => !resources.some(item => item.id === id)).map(id => ({ id, name: "Removed item", summary: `Unselect this item before saving. ${id}`, project_id: "" }))];
@@ -32,7 +33,7 @@ function ResourcePicker({ kind, resources, role, projectNames, onChange, credent
   function setLevel(next: string) {
     const scopes = role.scopes.filter(scope => !scope.startsWith(`${kind}:`));
     if (next !== "none") scopes.push(`${kind}:read`);
-    if (next === "edit") scopes.push(`${kind}:write`);
+    if (next === "edit") scopes.push(writeScope);
     onChange({ ...role, scopes, ...(next === "none" ? { [idsKey]: [], [allKey]: false } : {}) });
   }
   return (
@@ -42,7 +43,7 @@ function ResourcePicker({ kind, resources, role, projectNames, onChange, credent
         {[
           ["none", credentialSelfService ? "Own credentials" : "No access"],
           ["read", kind === "skills" ? "Read & install" : "Reveal & use"],
-          ["edit", credentialSelfService ? "Reveal & create" : "Read & edit"],
+          ["edit", credentialSelfService ? "Manage shared" : "Read & edit"],
         ].map(([value, label]) => (
           <button type="button" role="radio" key={value} aria-checked={level === value} aria-pressed={level === value} onClick={() => setLevel(value)}>{label}</button>
         ))}
@@ -75,14 +76,14 @@ function ResourcePicker({ kind, resources, role, projectNames, onChange, credent
             }) : <p className="mutedText">{resources.length ? "No matching items." : `No ${kind} to grant yet.`}</p>}
           </div>
           <p className="fieldHint">{selected.length} individually selected.{write ? credentialSelfService
-            ? " Members can also create credentials in granted projects."
+            ? " Members can edit and delete granted credentials, and create or promote credentials in granted projects."
             : " Members can edit or delete granted items, and create items in granted projects. Creating elsewhere requires All access." : ""}</p>
         </> : <p className="fieldHint">{write ? credentialSelfService
-          ? "Members can reveal all shared credentials and create credentials in any shared project."
+          ? "Members can manage all shared credentials, including creation and promotion in shared projects."
           : `Members can create, edit and delete ${kind}.` : `Members can read all ${kind}.`}</p>}
         {kind === "credentials" ? <p className="fieldHint warnHint">Read access lets members reveal and copy secret values.</p> : null}
       </> : <p className="fieldHint">{credentialSelfService
-        ? "Members can create credentials in the default project and manage their own."
+        ? "Members can create and manage their own personal credentials."
         : "Hidden from members with this role."}</p>}
     </fieldset>
   );
@@ -153,7 +154,7 @@ export function AccessRoles({ state, skills, credentials, projects, onSave, onDe
   // Personal items are owner-only and never grantable.
   const personalIDs = useMemo(() => new Set((projects ?? []).filter(project => project.personal).map(project => project.id)), [projects]);
   const grantableSkills = useMemo(() => skills.filter(item => !personalIDs.has(item.project_id ?? "")), [skills, personalIDs]);
-  const grantableCredentials = useMemo(() => credentials.filter(item => !personalIDs.has(item.project_id ?? "")), [credentials, personalIDs]);
+  const grantableCredentials = useMemo(() => credentials.filter(item => item.visibility !== "personal" && !personalIDs.has(item.project_id ?? "")), [credentials, personalIDs]);
   const projectNames = useMemo(() => new Map((projects ?? []).map(project => [project.id, project.name])), [projects]);
 
   async function save(event: FormEvent) {

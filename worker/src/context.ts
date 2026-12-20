@@ -27,6 +27,7 @@ export const SCOPES = {
   skillsWrite: "skills:write",
   credentialsRead: "credentials:read",
   credentialsWrite: "credentials:write",
+  credentialsManageShared: "credentials:manage-shared",
   keysRead: "keys:read",
   keysRevoke: "keys:revoke",
   boardRead: "board:read",

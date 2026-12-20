@@ -86,13 +86,14 @@ member_manage_key="$(curl -fsS -X POST "$url/api/apiKeys.create" \
   -d '{"name":"E2E member credentials","scopes":["credentials:read","credentials:write"]}' | jq -er '.result.apiKey')"
 member_cli() { WHAGONS_DEV_API_KEY="$member_manage_key" cli "$@"; }
 printf '%s' 'dummy value' | member_cli credentials set e2e-member --value-stdin
-member_cred_id="$(member_cli credentials list | awk -F'\t' '$1=="e2e-member"{print $2}')"
+member_cred_id="$(member_cli credentials list --visibility personal | awk -F'\t' '$1=="e2e-member"{print $2}')"
 [ -n "$member_cred_id" ] || fail "member cannot list own credential"
 printf '%s' 'rotated dummy value' | member_cli credentials set e2e-member --value-stdin
-member_cli credentials exec e2e-member -- sh -c 'test "$(cat "$WHAGONS_CREDENTIAL_FILE")" = "rotated dummy value"'
-if printf '%s' dummy | member_cli credentials set fixture-credential-0 --value-stdin; then fail "member replaced a legacy credential by name"; fi
+member_cli credentials exec e2e-member --visibility personal -- sh -c 'test "$(cat "$WHAGONS_CREDENTIAL_FILE")" = "rotated dummy value"'
+if printf '%s' dummy | member_cli credentials set fixture-credential-0 --visibility shared --value-stdin; then fail "member replaced a legacy credential by name"; fi
 if printf '%s' dummy | member_cli credentials set replacement --id "$cred_id" --value-stdin; then fail "member replaced a legacy credential by id"; fi
 if member_cli credentials delete "$cred_id"; then fail "member deleted a legacy credential"; fi
+if printf '%s' dummy | member_cli credentials set e2e-member --id "$member_cred_id" --visibility shared --value-stdin; then fail "member promoted a personal credential"; fi
 member_cli credentials delete "$member_cred_id" | grep -q '^Deleted '
 
 step "skills list / get / update (managed skills under the throwaway HOME)"

@@ -68,7 +68,7 @@ export type LoginResult = {
   pending_only: boolean;
 };
 
-export type CredentialMeta = Omit<WorkerCredentialMeta, "project_id"> & { project_id?: string; can_manage?: boolean };
+export type CredentialMeta = Omit<WorkerCredentialMeta, "project_id"> & { project_id?: string; can_manage?: boolean; creator_label?: string };
 
 export type Credential = CredentialMeta & { value: string };
 

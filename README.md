@@ -63,19 +63,26 @@ If neither `SKILLS_ALLOWED_EMAILS` nor `SKILLS_ALLOWED_DOMAINS` is set, only the
 
 ## Roles and permissions
 
-In **Team & access**, choose **Create role**, name the role, and select its permissions. Choose individual items, projects, or **All**, which includes future items. For credentials, role grants let members reveal and use shared credentials, and can allow creation in additional shared projects. The workspace owner can manage any workspace credential.
+In **Team & access**, choose **New role** and select the skills, projects, and shared credentials the role can access. **Reveal & use** grants shared reads. **Manage shared** also grants edits and deletions on selected items, and creation or promotion in granted projects. The workspace owner can manage all credentials.
 
-### Create and manage your credentials
+### Personal and shared credentials
 
-Open **Credentials → New credential** in the shared workspace. Every active member can create in the default project and use **Edit** or **Delete** on credentials they created. Existing credentials without verified creator attribution stay under owner control. A credential's name is unique in the workspace, regardless of case.
+In the default workspace, open **Credentials → Personal → New personal credential**. Active members can create and manage their personal credentials. The workspace owner can see them too. **Credentials → Shared** shows the shared entries your role can use. Creating or promoting a shared credential, editing it, and deleting it require shared management authority even if you created it. Values stay masked until explicitly revealed or copied.
 
-For the CLI, run `whagons-dev auth login` and choose **Authorize CLI** in the shared workspace. A manually created key needs `credentials:write` for set/delete and `credentials:read` for list/exec. Existing keys keep their original scopes. Use `credentials set NAME --value-stdin` to add or update a credential you created, `credentials set NEW_NAME --id ID --value-stdin` to rename it, and `credentials delete ID` to remove it. Get the ID from `credentials list`.
+Run `whagons-dev auth login` and choose **Authorize CLI** in the same workspace. The CLI shows visibility in `credentials list`; use `--visibility personal` or `--visibility shared` to filter. For example:
 
-See [the role migration instructions](docs/cloudflare/API.md#retire-a-broad-credential-grant) to narrow an existing grant.
+```bash
+whagons-dev credentials set NAME --visibility personal --value-stdin
+whagons-dev credentials exec NAME --visibility personal -- <command>
+whagons-dev credentials set NEW_NAME --id ID --value-stdin
+whagons-dev credentials delete ID
+```
+
+With shared management authority, use the **Shared** tab to create an entry or **Promote to shared** when editing a personal entry. The CLI equivalents use `credentials set --visibility shared`, with the personal ID for a promotion. See the [role migration instructions](docs/cloudflare/API.md#retire-a-broad-credential-grant).
 
 ### Projects
 
-Every skill and credential belongs to one project. Each workspace starts with a shared **Whagons** project (existing items were moved there by the v2 schema migration) and a **Personal** project. Personal items are visible only to the workspace owner: they never appear in member lists, snapshots or CLI syncs, all-items grants do not reach them, and they cannot be granted to a role. The owner's own keys still sync them.
+Every skill and credential belongs to one project. Each workspace starts with a shared **Whagons** project (existing items were moved there by the v2 schema migration) and a **Personal** project. Items in the legacy owner-only **Personal** project stay owner-only and cannot be granted to a role. The **Personal** credentials tab uses per-member visibility within the default workspace. The owner's own keys still sync them.
 
 A role can grant whole projects as well as individual items. A project grant covers items added to the project later; **All** covers every shared project but never Personal. Members see only projects their role reaches. The owner creates, renames and deletes (empty) projects and moves items between them; `whagons-dev projects list` and `whagons-dev skills move <skill> <project>` do the same from the CLI.
 
