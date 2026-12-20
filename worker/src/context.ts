@@ -356,12 +356,12 @@ function withAccess(c: Ctx, base: Omit<Caller, "access" | "projects">): Caller {
   return { ...base, projects, access: { role: base.role, owner: isOwner(base.identity), personal: projects.personalID } };
 }
 
-export async function callerRole(c: Ctx, token: unknown, agent: boolean): Promise<Caller> {
+export async function callerRole(c: Ctx, token: unknown, agent: boolean, requiredKeyScope = ""): Promise<Caller> {
   if (!agent) {
     const identity = await verifySessionIdentity(c, token);
     return withAccess(c, { workspace: identity.workspaceID, role: identityRole(c, identity), identity });
   }
-  const key = await verifyAPIKey(c, token, "");
+  const key = await verifyAPIKey(c, token, requiredKeyScope);
   const creator = key.createdBy || key.workspace;
   const identity = { ownerID: creator, workspaceID: key.workspace, pendingOnly: false };
   const role = identityRole(c, identity);

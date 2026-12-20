@@ -4,7 +4,7 @@
 
 import {
   ALL_SCOPES, Ctx, DEFAULT_GOOGLE_CLIENT_ID, LIMITS, PENDING_ERROR, SCOPES, type Access, type AccessRole, type Caller, type Identity, type Item, type Row,
-  allows, callerAny, callerRole, ensureProjects, fullAccess, identityAllowed, identityRole, isOwner, normalizeScopes, parseRole,
+  allows, allowsCreate, callerAny, callerRole, ensureProjects, fullAccess, identityAllowed, identityRole, isOwner, normalizeScopes, parseRole,
   randomProjectID, readRole, requireAccess, roleAllows, roleGrants, scopedID, verifyAPIKey, verifySession, verifySessionIdentity,
 } from "./context";
 import { validateSkillFiles } from "./skill-files";
@@ -105,12 +105,12 @@ function listSkills(c: Ctx, workspace: string, approvedOnly: boolean): SkillMeta
   return sortByNameThenNewest([...byKey.values()]);
 }
 
-async function existingID(c: Ctx, table: "skills" | "skill_credentials", workspace: string, rawID: string, name: string): Promise<string> {
+async function existingSkillID(c: Ctx, workspace: string, rawID: string, name: string): Promise<string> {
   const id = rawID.trim();
   const scoped = await scopedID(workspace, id);
   const key = name.trim().toLowerCase();
   const row = c.one<{ id: string }>(
-    `select id from ${table} where owner_id = ? and (id = ? or id = ? or name_key = ?)
+    `select id from skills where owner_id = ? and (id = ? or id = ? or name_key = ?)
      order by case when id = ? then 0 when name_key = ? then 1 when id = ? then 2 else 3 end, updated_at desc limit 1`,
     workspace, scoped, id, key, scoped, key, id,
   );
@@ -218,7 +218,7 @@ async function saveSkill(c: Ctx, workspace: string, input: SaveSkillInput): Prom
   if (contentBytes > LIMITS.maxSkillContentBytes) throw new VaultError(`skill content exceeds the ${LIMITS.maxSkillContentBytes}-byte limit`);
   let id = input.id.trim() || randomID();
   if (id.length > 240) throw new VaultError("skill id is too long");
-  id = await existingID(c, "skills", workspace, id, name);
+  id = await existingSkillID(c, workspace, id, name);
   const existing = c.one<{ project_id: string }>("select project_id from skills where owner_id = ? and id = ?", workspace, id);
   if (!existing) {
     const count = Number(c.one<{ n: number }>("select count(*) as n from skills where owner_id = ?", workspace)?.n ?? 0);
@@ -305,7 +305,7 @@ async function writeWorkspaceSkill(c: Ctx, caller: Caller, actor: string, owner:
   const name = s(args.name);
   const input = { id, name, summary: s(args.summary), content: s(args.content), project: projectArg(args), resolves: resolvesArg(args), caller };
   if (!owner) {
-    const existing = await existingID(c, "skills", workspace, id, name);
+    const existing = await existingSkillID(c, workspace, id, name);
     if (c.one("select 1 as ok from skills where owner_id = ? and id = ? and approved_at is not null", workspace, existing)) {
       throw deny(OWNER_ONLY_SKILL_CHANGE);
     }
@@ -343,26 +343,49 @@ function actorLabel(c: Ctx, caller: Caller): string {
 // ---------------------------------------------------------------------------
 // Credentials
 
-function listCredentialMeta(c: Ctx, workspace: string): CredentialMeta[] {
-  const rows = c.all("select id, name, summary, created_at, updated_at, project_id from skill_credentials where owner_id = ? order by name_key, updated_at desc", workspace);
-  const byName = new Map<string, CredentialMeta>();
-  for (const row of rows) {
-    const meta = credentialMeta(row);
-    const key = meta.name.trim().toLowerCase();
-    const current = byName.get(key);
-    if (!current || meta.updated_at > current.updated_at) byName.set(key, meta);
-  }
-  return sortByNameThenNewest([...byName.values()]);
+type CredentialItem = Item & { created_by: string; name: string };
+const CREDENTIAL_META = "id, owner_id, created_by, name, summary, created_at, updated_at, project_id";
+
+function canManageCredential(caller: Caller, item: CredentialItem): boolean {
+  return caller.access.owner || (
+    item.project_id !== caller.projects.personalID && item.created_by === caller.identity.ownerID
+  );
 }
 
-async function getCredential(c: Ctx, workspace: string, rawID: unknown, rawName: unknown) {
-  const id = s(rawID).trim();
-  const name = s(rawName).trim();
-  const row = c.one(
-    `select id, name, summary, secret_value, created_at, updated_at, project_id from skill_credentials
-     where owner_id = ? and ((? <> '' and id = ?) or (? <> '' and name_key = ?)) order by updated_at desc limit 1`,
-    workspace, id, id, name, name.toLowerCase(),
+function canReadCredential(caller: Caller, item: CredentialItem): boolean {
+  if (caller.key && !splitCSV(caller.key.scopes).includes(SCOPES.credentialsRead)) return false;
+  return canManageCredential(caller, item) || allows(caller.access, SCOPES.credentialsRead, item);
+}
+
+function listCredentials(c: Ctx, caller: Caller): CredentialMeta[] {
+  return c.all<Row & CredentialItem>(
+    `select ${CREDENTIAL_META} from skill_credentials where owner_id = ? order by name_key`, caller.workspace,
+  ).filter((row) => canReadCredential(caller, row)).map(credentialMeta);
+}
+
+function credentialCaller(c: Ctx, args: Args, agent: boolean, scope: string): Promise<Caller> {
+  // The key must explicitly carry the scope, including for creator access.
+  return callerRole(c, agent ? args.apiKey : args.sessionToken, agent, scope);
+}
+
+async function getCredential(c: Ctx, caller: Caller, args: Args) {
+  const { workspace } = caller;
+  const id = s(args.id).trim();
+  const name = s(args.name).trim().toLowerCase();
+  const scoped = await scopedID(workspace, id);
+  const rows = c.all<Row & CredentialItem>(
+    `select ${CREDENTIAL_META}, name_key, secret_value from skill_credentials
+     where owner_id = ? and ((? <> '' and (id = ? or id = ?)) or (? <> '' and name_key = ?)) order by updated_at desc`,
+    workspace, id, id, scoped, name, name,
   );
+  if (rows.some((row) => !canReadCredential(caller, row))) {
+    throw deny(caller.role.scopes.includes(SCOPES.credentialsRead)
+      ? "your role does not allow access to this item" : "your role does not allow this action");
+  }
+  const row = rows.find((item) => item.id === id || item.name_key === name);
+  if (!rows.length && !allowsCreate(caller.access, SCOPES.credentialsRead, caller.projects.defaultID)) {
+    throw deny("your role does not allow access to this item");
+  }
   if (!row) throw new VaultError("credential not found", 404);
   const meta = credentialMeta(row);
   const decrypted = await decryptSecret(c.keys(), workspace, meta.id, s(row.secret_value));
@@ -387,10 +410,22 @@ async function saveCredential(c: Ctx, caller: Caller, args: Args) {
   if (byteLength(value) > LIMITS.maxCredentialValueBytes) {
     throw new VaultError(`credential value exceeds the ${LIMITS.maxCredentialValueBytes}-byte limit`);
   }
-  let id = s(args.id).trim() || randomID();
-  if (id.length > 240) throw new VaultError("credential id is too long");
-  id = await existingID(c, "skill_credentials", workspace, id, name);
-  const existing = c.one<{ project_id: string }>("select project_id from skill_credentials where owner_id = ? and id = ?", workspace, id);
+  const rawID = s(args.id).trim() || randomID();
+  if (rawID.length > 240) throw new VaultError("credential id is too long");
+  const scoped = await scopedID(workspace, rawID);
+  const nameKey = name.toLowerCase();
+  // Vault serializes the entire call, including encryption. Check every
+  // matching selector before deciding which row (if any) to update.
+  const matches = c.all<CredentialItem>(
+    "select id, name, project_id, created_by from skill_credentials where owner_id = ? and (id = ? or id = ? or name_key = ?)",
+    workspace, rawID, scoped, nameKey,
+  );
+  if (matches.some((row) => !canManageCredential(caller, row))) throw deny("you can only manage credentials you created");
+  if (matches.length > 1 || (matches.length && args.create_only === true)) {
+    throw new VaultError("a credential with this name or id already exists", 409);
+  }
+  const existing = matches[0];
+  const id = existing?.id ?? scoped;
   let projectID = existing?.project_id || caller.projects.defaultID;
   const project = projectArg(args);
   if (project) {
@@ -400,42 +435,50 @@ async function saveCredential(c: Ctx, caller: Caller, args: Args) {
     projectID = target.id;
   }
   if (!existing) {
+    if (!caller.access.owner && projectID !== caller.projects.defaultID &&
+        !allowsCreate(caller.access, SCOPES.credentialsWrite, projectID)) {
+      throw deny("your role does not allow creating credentials in this project");
+    }
     const count = Number(c.one<{ n: number }>("select count(*) as n from skill_credentials where owner_id = ?", workspace)?.n ?? 0);
     if (count >= LIMITS.maxWorkspaceCredentials) throw new VaultError(`workspace credential limit reached (${LIMITS.maxWorkspaceCredentials})`);
   }
   const stored = await encryptSecret(c.keys(), workspace, id, value);
   const now = nowISO();
-  let row: { created_at: string } | null;
-  try {
-    row = c.one<{ created_at: string }>(
-      `insert into skill_credentials (id, owner_id, name, name_key, summary, secret_value, created_at, updated_at, project_id)
-       values (?, ?, ?, ?, ?, ?, ?, ?, ?)
-       on conflict (id) do update set name = excluded.name, name_key = excluded.name_key, summary = excluded.summary,
-         secret_value = excluded.secret_value, updated_at = excluded.updated_at, project_id = excluded.project_id
-       where skill_credentials.owner_id = excluded.owner_id
-       returning created_at`,
-      id, workspace, name, name.toLowerCase(), summary.trim(), stored, now, now, projectID,
+  return c.tx(() => {
+    if (!existing && c.one("select 1 from skill_credentials where id = ?", id)) {
+      throw new VaultError("credential id is unavailable", 409);
+    }
+    const row = existing ? c.one<{ created_at: string }>(
+      `update skill_credentials set name = ?, name_key = ?, summary = ?, secret_value = ?, updated_at = ?, project_id = ?
+       where owner_id = ? and id = ? returning created_at`,
+      name, nameKey, summary.trim(), stored, now, projectID, workspace, id,
+    ) : c.one<{ created_at: string }>(
+      `insert into skill_credentials (id, owner_id, name, name_key, summary, secret_value, created_at, updated_at, project_id, created_by)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) returning created_at`,
+      id, workspace, name, nameKey, summary.trim(), stored, now, now, projectID,
+      caller.key ? caller.key.createdBy : caller.identity.ownerID,
     );
-  } catch (error) {
-    if (/UNIQUE/i.test(String(error))) throw new VaultError("a credential with this name already exists");
-    throw error;
-  }
-  if (!row) throw new VaultError("credential id is unavailable");
-  c.audit({ action: "credential.save", targetType: "credential", targetID: id, targetName: name });
-  return { id, name, summary: summary.trim(), created_at: s(row.created_at), updated_at: now, project_id: projectID };
+    if (!row) throw new VaultError("credential id is unavailable", 409);
+    c.audit({ action: "credential.save", targetType: "credential", targetID: id, targetName: name });
+    return { id, name, summary: summary.trim(), created_at: row.created_at, updated_at: now, project_id: projectID };
+  });
 }
 
-function deleteCredential(c: Ctx, workspace: string, rawID: unknown) {
+function deleteCredential(c: Ctx, caller: Caller, rawID: unknown) {
+  const { workspace } = caller;
   const id = s(rawID).trim();
   if (!id) throw new VaultError("credential id is required");
-  const name = c.one<{ name: string }>("select name from skill_credentials where owner_id = ? and id = ?", workspace, id)?.name ?? "";
-  const result = deleted(c.tx(() => {
-    const count = c.run("delete from skill_credentials where owner_id = ? and id = ?", workspace, id);
-    if (count) c.run("delete from skill_access_role_grants where workspace_owner_id = ? and kind = 'credential' and target_id = ?", workspace, id);
-    return count;
-  }) > 0);
-  if (result.deleted) c.audit({ action: "credential.delete", targetType: "credential", targetID: id, targetName: name });
-  return result;
+  return c.tx(() => {
+    const row = c.one<CredentialItem>(
+      "select id, name, project_id, created_by from skill_credentials where owner_id = ? and id = ?", workspace, id,
+    );
+    if (!row) return deleted(false);
+    if (!canManageCredential(caller, row)) throw deny("you can only manage credentials you created");
+    c.run("delete from skill_credentials where owner_id = ? and id = ?", workspace, id);
+    c.run("delete from skill_access_role_grants where workspace_owner_id = ? and kind = 'credential' and target_id = ?", workspace, id);
+    c.audit({ action: "credential.delete", targetType: "credential", targetID: id, targetName: row.name });
+    return deleted(true);
+  });
 }
 
 // Credential reads are audited whether they succeed or fail.
@@ -664,15 +707,16 @@ function accessState(c: Ctx, identity: Identity, effectiveRole?: AccessRole, inc
 
 // The member snapshot: only items the caller's role reaches, never Personal.
 async function accessVault(c: Ctx, args: Args) {
-  const { workspace, access } = await callerRole(c, args.sessionToken, false);
+  const caller = await callerRole(c, args.sessionToken, false);
+  const { workspace, access } = caller;
   const skills: SkillSyncRow[] = [];
   for (const row of c.all(`select *, ${OPEN_FEEDBACK} from skills where owner_id = ?`, workspace)) {
     if (!allows(access, SCOPES.skillsRead, { id: s(row.id), project_id: s(row.project_id) })) continue;
     skills.push(skillSyncRow({ ...row, content: await c.skillContent(row) }));
   }
-  const credentials = c.all("select id, owner_id, name, summary, created_at, updated_at, project_id from skill_credentials where owner_id = ?", workspace)
-    .filter((row) => allows(access, SCOPES.credentialsRead, { id: s(row.id), project_id: s(row.project_id) }))
-    .map(credentialSyncRow);
+  const credentials = c.all<Row & CredentialItem>(`select ${CREDENTIAL_META} from skill_credentials where owner_id = ?`, workspace)
+    .filter((row) => canReadCredential(caller, row))
+    .map((row) => ({ ...credentialSyncRow(row), can_manage: canManageCredential(caller, row) }));
   return { skills, credentials, keys: await visibleAPIKeys(c, args.sessionToken) };
 }
 
@@ -712,16 +756,17 @@ function listProjects(c: Ctx, caller: Caller): Project[] {
   );
   const counts = new Map<string, { skills: number; credentials: number }>(projects.map((project) => [project.id, { skills: 0, credentials: 0 }]));
   const visible = new Set<string>();
-  const tally = (table: string, scope: string, field: "skills" | "credentials") => {
-    for (const item of c.all<Item>(`select id, project_id from ${table} where owner_id = ?`, workspace)) {
-      if (!allows(access, scope, item)) continue;
-      visible.add(item.project_id);
-      const count = counts.get(item.project_id);
-      if (count) count[field]++;
-    }
+  const tally = (item: Item, field: "skills" | "credentials") => {
+    visible.add(item.project_id);
+    const count = counts.get(item.project_id);
+    if (count) count[field]++;
   };
-  tally("skills", SCOPES.skillsRead, "skills");
-  tally("skill_credentials", SCOPES.credentialsRead, "credentials");
+  for (const item of c.all<Item>("select id, project_id from skills where owner_id = ?", workspace)) {
+    if (allows(access, SCOPES.skillsRead, item)) tally(item, "skills");
+  }
+  for (const item of c.all<CredentialItem>("select id, project_id, created_by from skill_credentials where owner_id = ?", workspace)) {
+    if (canReadCredential(caller, item)) tally(item, "credentials");
+  }
   const { role } = access;
   const wholeWorkspace = (role.all_skills && role.scopes.includes(SCOPES.skillsRead)) || (role.all_credentials && role.scopes.includes(SCOPES.credentialsRead));
   return projects
@@ -1056,7 +1101,9 @@ export const FUNCTIONS: Record<string, FunctionDef> = {
     const role = identityRole(c, identity);
     let scopes = normalizeScopes(args.scopes);
     if (!scopes.length) scopes = [SCOPES.skillsRead];
-    if (scopes.some((scope) => !role.scopes.includes(scope))) throw deny("requested key permissions exceed your role");
+    if (scopes.some((scope) => scope !== SCOPES.credentialsRead && scope !== SCOPES.credentialsWrite && !role.scopes.includes(scope))) {
+      throw deny("requested key permissions exceed your role");
+    }
     return createAPIKey(c, identity.workspaceID, identity.ownerID, args);
   } },
 
@@ -1069,33 +1116,24 @@ export const FUNCTIONS: Record<string, FunctionDef> = {
     return revokeAPIKey(c, identity.workspaceID, args.id);
   } },
 
-  "credentials.list": { kind: "query", handler: async (c, args) => {
-    const workspace = await verifySession(c, args.sessionToken);
-    const { access } = await callerRole(c, args.sessionToken, false);
-    return filterAccess(listCredentialMeta(c, workspace), access, SCOPES.credentialsRead);
-  } },
+  "credentials.list": { kind: "query", handler: async (c, args) =>
+    listCredentials(c, await credentialCaller(c, args, false, SCOPES.credentialsRead)) },
 
   "credentials.get": { kind: "mutation", handler: (c, args) => auditedRead(c, args, async () => {
-    await requireAccess(c, args.sessionToken, false, SCOPES.credentialsRead, args.id, args.name);
-    return getCredential(c, await verifySession(c, args.sessionToken), args.id, args.name);
+    return getCredential(c, await credentialCaller(c, args, false, SCOPES.credentialsRead), args);
   }) },
 
-  "credentials.save": { kind: "mutation", handler: async (c, args) => {
-    const caller = await requireAccess(c, args.sessionToken, false, SCOPES.credentialsWrite, args.id, args.name, projectArg(args));
-    await verifySession(c, args.sessionToken);
-    return saveCredential(c, caller, args);
-  } },
+  "credentials.save": { kind: "mutation", handler: async (c, args) =>
+    saveCredential(c, await credentialCaller(c, args, false, SCOPES.credentialsWrite), args) },
 
-  "credentials.delete": { kind: "mutation", handler: async (c, args) => {
-    await requireAccess(c, args.sessionToken, false, SCOPES.credentialsWrite, args.id, "");
-    return deleteCredential(c, await verifySession(c, args.sessionToken), args.id);
-  } },
+  "credentials.delete": { kind: "mutation", handler: async (c, args) =>
+    deleteCredential(c, await credentialCaller(c, args, false, SCOPES.credentialsWrite), args.id) },
 
   "access.snapshot": { kind: "action", handler: async (c, args) => {
     const identity = await verifySessionIdentity(c, args.sessionToken);
     const state = accessState(c, identity);
     const vault = state.roles.length === 0 ? await accessVault(c, args) : null;
-    return { state, vault };
+    return { state: { ...state, credential_self_service: true }, vault };
   } },
 
   "access.state": { kind: "query", handler: async (c, args) => {
@@ -1341,29 +1379,18 @@ export const FUNCTIONS: Record<string, FunctionDef> = {
     return deleted(count > 0);
   } },
 
-  "agent.credentials.list": { kind: "query", handler: async (c, args) => {
-    const key = await verifyAPIKey(c, args.apiKey, SCOPES.credentialsRead);
-    const { access } = await callerRole(c, args.apiKey, true);
-    return filterAccess(listCredentialMeta(c, key.workspace), access, SCOPES.credentialsRead);
-  } },
+  "agent.credentials.list": { kind: "query", handler: async (c, args) =>
+    listCredentials(c, await credentialCaller(c, args, true, SCOPES.credentialsRead)) },
 
   "agent.credentials.get": { kind: "query", handler: (c, args) => auditedRead(c, args, async () => {
-    await requireAccess(c, args.apiKey, true, SCOPES.credentialsRead, args.id, args.name);
-    const key = await verifyAPIKey(c, args.apiKey, SCOPES.credentialsRead);
-    return getCredential(c, key.workspace, args.id, args.name);
+    return getCredential(c, await credentialCaller(c, args, true, SCOPES.credentialsRead), args);
   }) },
 
-  "agent.credentials.save": { kind: "mutation", handler: async (c, args) => {
-    const caller = await requireAccess(c, args.apiKey, true, SCOPES.credentialsWrite, args.id, args.name, projectArg(args));
-    await verifyAPIKey(c, args.apiKey, SCOPES.credentialsWrite);
-    return saveCredential(c, caller, args);
-  } },
+  "agent.credentials.save": { kind: "mutation", handler: async (c, args) =>
+    saveCredential(c, await credentialCaller(c, args, true, SCOPES.credentialsWrite), args) },
 
-  "agent.credentials.delete": { kind: "mutation", handler: async (c, args) => {
-    await requireAccess(c, args.apiKey, true, SCOPES.credentialsWrite, args.id, "");
-    const key = await verifyAPIKey(c, args.apiKey, SCOPES.credentialsWrite);
-    return deleteCredential(c, key.workspace, args.id);
-  } },
+  "agent.credentials.delete": { kind: "mutation", handler: async (c, args) =>
+    deleteCredential(c, await credentialCaller(c, args, true, SCOPES.credentialsWrite), args.id) },
 
   // Projects. Members see only projects their role reaches; Personal is the
   // owner's alone.

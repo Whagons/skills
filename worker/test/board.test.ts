@@ -623,7 +623,7 @@ describe("board migration v3, DO alarm pruning, and backup export/import", () =>
         JSON.stringify({ id: "r_dup", name: "Already", scopes: ["skills:read", "board:read"] }),
       );
 
-      expect(migrate(sql)).toBe(3);
+      expect(migrate(sql)).toBe(MIGRATIONS.length);
 
       const keys = Object.fromEntries(
         (sql.exec("select id, scopes from skill_api_keys").toArray() as Array<{ id: string; scopes: string }>)

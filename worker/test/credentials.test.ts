@@ -2,7 +2,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { decryptSecret, encryptSecret } from "../src/crypto";
 import vectors from "./fixtures/go-vectors.json";
-import { OWNER_EMAIL, fails, login, membershipID, ok, team } from "./helpers";
+import { OWNER_EMAIL, admin, call, fails, login, membershipID, ok, team } from "./helpers";
 
 function vaultStub() {
   return env.VAULT.get(env.VAULT.idFromName("vault"));
@@ -103,5 +103,93 @@ describe("credential encryption", () => {
     expect(onlyB.map((e: any) => e.result)).toEqual(["allowed", "denied"]);
     expect(JSON.stringify(all)).not.toMatch(/"va"|"vb"/);
     await fails("audit.credentialReads", { sessionToken: t.member }, "only the workspace owner can read the audit log");
+  });
+});
+
+describe("credential creator permissions", () => {
+  it("enforces the same creator and key boundaries across the browser and CLI", async () => {
+    const t = await team();
+    const legacy = await ok("credentials.save", { sessionToken: t.owner, name: "legacy", value: "legacy fixture" });
+    await runInDurableObject(vaultStub(), async (_instance, state) => {
+      state.storage.sql.exec("update skill_credentials set created_by = '' where id = ?", legacy.id);
+    });
+    const narrow = await ok("access.saveRole", { sessionToken: t.owner, role: { name: "Skills only", scopes: ["skills:read"] } });
+    const invite = await ok("team.invite", { sessionToken: t.owner, email: "other@fixtures.invalid", role_id: narrow.id });
+    const { sessionToken: other } = await login("other@fixtures.invalid", "300");
+    await fails("credentials.save", { sessionToken: other, name: "pending", value: "dummy" }, "accept or reject");
+    await ok("team.invitations.accept", { sessionToken: other, id: invite.id });
+
+    const keys = ["credentials:read", "credentials:write"];
+    const memberKey = (await ok("apiKeys.create", { sessionToken: t.member, scopes: keys })).apiKey;
+    const otherKey = (await ok("apiKeys.create", { sessionToken: other, scopes: keys })).apiKey;
+    const reader = (await ok("apiKeys.create", { sessionToken: other, scopes: ["credentials:read"] })).apiKey;
+    const writer = (await ok("apiKeys.create", { sessionToken: other, scopes: ["credentials:write"] })).apiKey;
+    const ownerKey = (await ok("apiKeys.create", { sessionToken: t.owner, scopes: keys })).apiKey;
+    expect(await ok("agent.credentials.list", { apiKey: otherKey })).toEqual([]);
+
+    const a = await ok("credentials.save", { sessionToken: t.member, name: "alpha", value: "alpha dummy" });
+    const b = await ok("agent.credentials.save", { apiKey: otherKey, id: "credential-bravo", name: "bravo", value: "bravo dummy", created_by: "google:200" });
+    const { state, vault } = await ok("access.snapshot", { sessionToken: other });
+    expect(state.credential_self_service).toBe(true);
+    expect(vault.credentials).toEqual([expect.objectContaining({ id: b.id, can_manage: true })]);
+    expect((await ok("access.vault", { sessionToken: t.member })).credentials).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: a.id, can_manage: true }),
+      expect.objectContaining({ id: b.id, can_manage: false }),
+      expect.objectContaining({ id: legacy.id, can_manage: false }),
+    ]));
+    await fails("credentials.get", { sessionToken: other, id: a.id }, /does not allow/);
+    expect((await ok("agent.credentials.get", { apiKey: memberKey, name: "legacy" })).value).toBe("legacy fixture");
+    expect((await ok("agent.credentials.get", { apiKey: reader, id: b.id })).value).toBe("bravo dummy");
+    await fails("agent.credentials.get", { apiKey: writer, id: b.id }, "api key is missing required scope credentials:read");
+    await fails("agent.credentials.save", { apiKey: reader, name: "new", value: "dummy" }, "api key is missing required scope credentials:write");
+    await fails("agent.credentials.delete", { apiKey: reader, id: b.id }, "api key is missing required scope credentials:write");
+
+    for (const [prefix, auth] of [["", { sessionToken: t.member }], ["agent.", { apiKey: memberKey }]] as const) {
+      for (const target of [legacy, b]) {
+        for (const selector of [
+          { name: ` ${target.name.toUpperCase()} ` },
+          { id: target.id, name: "replacement" },
+          { id: target.id.slice(13), name: "replacement" },
+          { id: a.id, name: target.name },
+          { id: target.id, name: a.name },
+        ]) {
+          await fails(`${prefix}credentials.save`, { ...auth, value: "replacement", ...selector }, "you can only manage credentials you created");
+        }
+        await fails(`${prefix}credentials.delete`, { ...auth, id: target.id }, "you can only manage credentials you created");
+      }
+    }
+
+    const renamed = await ok("credentials.save", { sessionToken: other, id: b.id, name: "bravo-renamed", value: "new dummy" });
+    const same = await ok("agent.credentials.save", { apiKey: otherKey, id: "credential-bravo-renamed", name: "bravo-renamed", value: "rotated dummy" });
+    expect(same.id).toBe(renamed.id);
+    await fails("credentials.save", { sessionToken: other, name: "bravo-renamed", value: "dummy", create_only: true }, /already exists/);
+    await ok("agent.credentials.save", { apiKey: ownerKey, id: b.id, name: same.name, value: "owner rotation" });
+    expect((await ok("credentials.get", { sessionToken: other, id: b.id })).value).toBe("owner rotation");
+    await ok("credentials.save", { sessionToken: t.owner, id: legacy.id, name: "legacy", value: "owner legacy rotation" });
+
+    const exported = await admin("export");
+    expect(exported.status).toBe(200);
+    expect(exported.body.result.tables.skill_credentials).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: a.id, created_by: "google:200" }),
+      expect.objectContaining({ id: b.id, created_by: "google:300" }),
+      expect.objectContaining({ id: legacy.id, created_by: "" }),
+    ]));
+    expect((await admin("import", { body: exported.body.result, query: "?replace=1" })).status).toBe(200);
+    expect(await ok("agent.credentials.delete", { apiKey: otherKey, id: b.id })).toEqual({ deleted: true });
+    expect(await ok("credentials.delete", { sessionToken: t.owner, id: legacy.id })).toEqual({ deleted: true });
+    await ok("team.remove", { sessionToken: t.owner, id: await membershipID(t.owner, "other@fixtures.invalid") });
+    await fails("credentials.save", { sessionToken: other, name: "removed", value: "dummy" }, /membership is no longer active|invalid session/);
+    await fails("agent.credentials.save", { apiKey: otherKey, name: "removed", value: "dummy" }, /no longer a workspace member|invalid api key/);
+  });
+
+  it("serializes concurrent inserts by name across two creators", async () => {
+    const t = await team();
+    const results = await Promise.all([
+      call("credentials.save", { sessionToken: t.member, id: "race-member", name: "race", value: "member dummy" }),
+      call("credentials.save", { sessionToken: t.owner, id: "race-owner", name: "RACE", value: "owner dummy", create_only: true }),
+    ]);
+    expect(results.filter((result) => result.status === 200)).toHaveLength(1);
+    expect([403, 409]).toContain(results.find((result) => result.status !== 200)?.status);
+    expect(await ok("credentials.list", { sessionToken: t.owner })).toEqual([results.find((result) => result.status === 200)?.result]);
   });
 });

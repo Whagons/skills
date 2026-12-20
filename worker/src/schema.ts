@@ -236,6 +236,10 @@ export const MIGRATIONS: string[][] = [
         and exists (select 1 from json_each(policy, '$.scopes') where value = 'skills:write')
         and not exists (select 1 from json_each(policy, '$.scopes') where value = 'board:write')`,
   ],
+  // v4: rows created before this migration have no verified creator.
+  [
+    `alter table skill_credentials add column created_by text not null default ''`,
+  ],
 ];
 
 // Tables carried in import/export bundles, plus the derived columns the vault

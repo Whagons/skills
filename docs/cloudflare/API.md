@@ -72,9 +72,11 @@ Prefer `whagons-dev credentials exec <name> -- <command>` over calling
 
 ## Agent functions (API key)
 
-The effective permission for any API key call is the key's scopes, intersected
-with the creator's current role, intersected with per-item grants. All three
-are checked on every call.
+API calls check the key's explicit scopes and the caller's current access on
+every request. For credentials, an active member can create in the default
+shared project, and can use and manage credentials attributed to them in shared
+projects. Existing role grants still govern reads of other credentials and
+creation in additional shared projects. The owner can manage all credentials.
 
 | Function | Scope | Arguments | Result |
 | --- | --- | --- | --- |
@@ -84,12 +86,35 @@ are checked on every call.
 | `agent.skills.delete` | `skills:write` | `id` | `{deleted}`. Owner-created keys only. |
 | `agent.credentials.list` | `credentials:read` | — | `[{id, name, summary, created_at, updated_at, project_id}]` (never values) |
 | `agent.credentials.get` | `credentials:read` | `id` or `name` | `{id, name, summary, value, created_at, updated_at}`. Every call is audited, including denials. |
-| `agent.credentials.save` | `credentials:write` | `name`, `value`, optional `id`, `summary`, `project` | metadata. Creating a new credential requires access to all credentials or a grant on the target project. Names are unique per workspace, case-insensitive. |
+| `agent.credentials.save` | `credentials:write` | `name`, `value`, optional `id`, `summary`, `project`, `create_only` | metadata. Updates require owner or creator access. Names are unique per workspace, case-insensitive. `create_only: true` rejects an existing name or ID. |
 | `agent.credentials.delete` | `credentials:write` | `id` | `{deleted}` |
 | `agent.apiKeys.list` | `keys:read` | — | `[{id, name, prefix, created_at, expires_at, revoked_at?, scopes, created_by?}]` |
 | `agent.apiKeys.verify` | any | — | `{deleted: true}` if the key is valid |
 | `agent.apiKeys.revoke` | `keys:revoke` | `id` | `{deleted}` |
 | `agent.apiKeys.revokeSelf` | any | — | `{deleted}` (revokes the calling key) |
+
+### Retire a broad credential grant
+
+After deploying the Worker, the workspace owner can move Matthias to a dedicated
+role in **Team & access**. Copy his existing skill, board, and key permissions
+and the project grants those permissions depend on. For **Credentials**, select
+**Own credentials** if he only needs his own, or **Reveal & use** with the
+specific shared reads he still needs. Review project grants when enabling
+**Reveal & use** because each granted project includes its shared credentials.
+Assign the new role to Matthias only. This works even if his old role is
+the built-in **Full access** or is used by other members.
+
+Migration v4 leaves existing credentials without a verified creator under
+owner control and retains existing read grants until the owner changes them.
+The owner can continue rotating legacy entries. If Matthias needs a credential
+under his own management, he can create a new entry under a unique name and
+update the consumers that should use it. Keep the legacy entry while those
+consumers are being switched. Reauthorize the CLI if his current key lacks
+the needed credential scopes.
+
+Verify with a dummy entry under **Credentials** and `whagons-dev credentials set`.
+Confirm Matthias can change and delete that entry and that any retained shared
+reads still work. Role changes take effect on existing keys on the next request.
 
 There is deliberately no `agent.apiKeys.create`: a leaked key cannot mint
 keys that outlive its own revocation.

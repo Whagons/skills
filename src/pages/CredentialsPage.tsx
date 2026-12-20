@@ -40,11 +40,17 @@ export function CredentialsPage() {
     });
   }, [credentials, projectFilter, query]);
   const creatable = projects ? creatableProjects(projects, isWorkspaceOwner, (id) => allowed("credentials:write", "", id)) : [];
-  const canCreate = isWorkspaceOwner || (projects ? creatable.length > 0 : allowed("credentials:write"));
+  const selfService = !!accessState?.credential_self_service;
+  const canCreate = isWorkspaceOwner || selfService || (projects ? creatable.length > 0 : allowed("credentials:write"));
+  const canManage = (credential: CredentialMeta) => isWorkspaceOwner ||
+    (selfService ? credential.can_manage === true : allowed("credentials:write", credential.id, credential.project_id));
+  const editing = credentials.find((credential) => credential.id === credentialDraft.id);
 
   function openNew() {
     setCredentialDraft(emptyCredentialDraft);
-    setDraftProject(defaultCreateProject(creatable, projectFilter));
+    setDraftProject(selfService && !isWorkspaceOwner
+      ? (creatable.some((project) => project.id === projectFilter) ? projectFilter : "")
+      : defaultCreateProject(creatable, projectFilter));
     setEditorOpen(true);
   }
 
@@ -60,7 +66,9 @@ export function CredentialsPage() {
       const ok = await runGuarded(async () => {
         // project_id places a new credential and, for the owner, moves an
         // existing one in the same write.
-        await saveCredential({ sessionToken, ...credentialDraft, ...(projects && draftProject ? { project_id: draftProject } : {}) });
+        await saveCredential({ sessionToken, ...credentialDraft, ...(projects && draftProject ? { project_id: draftProject } : {}),
+          ...(selfService && !isWorkspaceOwner && !credentialDraft.id ? { create_only: true } : {}),
+        });
         reloadProjects();
         setCredentialSecrets((current) => {
           if (!credentialDraft.id) return current;
@@ -160,7 +168,7 @@ export function CredentialsPage() {
         ) : visible.map((credential) => {
           const revealed = credentialSecrets[credential.id] !== undefined;
           const itemProject = credential.project_id ? projectByID.get(credential.project_id) : undefined;
-          const canWrite = allowed("credentials:write", credential.id, credential.project_id);
+          const canWrite = canManage(credential);
           const loading = credentialLoadingID === credential.id;
           return (
             <div className="keyRow credentialRow" key={credential.id} role="listitem">
@@ -225,7 +233,9 @@ export function CredentialsPage() {
       <Dialog
         open={editorOpen}
         title={credentialDraft.id ? `Edit ${credentialDraft.name || "credential"}` : "New credential"}
-        description={credentialDraft.id ? "Saving replaces the stored value." : "Names are unique in the workspace; saving an existing name replaces it."}
+        description={credentialDraft.id ? "Saving replaces the stored value." : selfService && !isWorkspaceOwner
+          ? "Choose a unique name. Use Edit to update a credential you created."
+          : "Names are unique in the workspace; saving an existing name replaces it."}
         onClose={() => { setEditorOpen(false); setCredentialDraft(emptyCredentialDraft); }}
       >
         <form className="formStack" onSubmit={(event) => void storeCredential(event)}>
@@ -245,7 +255,7 @@ export function CredentialsPage() {
           </Field>
           <div className="formActions">
             <Button type="button" variant="ghost" onClick={() => { setEditorOpen(false); setCredentialDraft(emptyCredentialDraft); }}>Cancel</Button>
-            <Button type="submit" variant="accent" disabled={credentialSaving || !allowed("credentials:write", credentialDraft.id, draftProject)}>
+            <Button type="submit" variant="accent" disabled={credentialSaving || (credentialDraft.id ? !editing || !canManage(editing) : !canCreate)}>
               {credentialSaving ? "Saving…" : credentialDraft.id ? "Update credential" : "Store credential"}
             </Button>
           </div>

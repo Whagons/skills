@@ -36,7 +36,7 @@ export const TABLES = {
   },
   skill_credentials: {
     key: "id",
-    columns: { id: "text", owner_id: "text", name: "text", summary: "text", secret_value: "text", created_at: "time", updated_at: "time" },
+    columns: { id: "text", owner_id: "text", name: "text", summary: "text", secret_value: "text", created_at: "time", updated_at: "time", created_by: "text" },
   },
   skill_workspace_members: {
     key: "id",
@@ -259,7 +259,8 @@ export function toPostgresSQL(bundle) {
   const lines = ["begin;"];
   for (const table of TABLE_NAMES) {
     const spec = TABLES[table];
-    const columns = Object.keys(spec.columns);
+    // Creator attribution exists only in the Worker schema.
+    const columns = Object.keys(spec.columns).filter((column) => table !== "skill_credentials" || column !== "created_by");
     const rows = canonicalTable(table, bundle.tables?.[table] ?? []);
     for (const row of rows) {
       const values = columns.map((column) => sqlLiteral(row[column], spec.columns[column]));

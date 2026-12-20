@@ -15,8 +15,9 @@ type Props = {
   onDelete: (id: string) => Promise<void>;
 };
 
-function ResourcePicker({ kind, resources, role, projectNames, onChange }: {
-  kind: "skills" | "credentials"; resources: Resource[]; role: AccessRole; projectNames: Map<string, string>; onChange: (role: AccessRole) => void;
+function ResourcePicker({ kind, resources, role, projectNames, onChange, credentialSelfService = false }: {
+  kind: "skills" | "credentials"; resources: Resource[]; role: AccessRole; projectNames: Map<string, string>;
+  onChange: (role: AccessRole) => void; credentialSelfService?: boolean;
 }) {
   const [query, setQuery] = useState("");
   const allKey = kind === "skills" ? "all_skills" : "all_credentials";
@@ -38,7 +39,11 @@ function ResourcePicker({ kind, resources, role, projectNames, onChange }: {
     <fieldset className="resourcePicker">
       <legend>{kind === "skills" ? <BookOpenText size={14} /> : <KeyRound size={14} />}{kind === "skills" ? "Skills" : "Credentials"}</legend>
       <div className="segmented segmentedFull" role="radiogroup" aria-label={`${kind} permission`}>
-        {[["none", "No access"], ["read", kind === "skills" ? "Read & install" : "Reveal & use"], ["edit", "Read & edit"]].map(([value, label]) => (
+        {[
+          ["none", credentialSelfService ? "Own credentials" : "No access"],
+          ["read", kind === "skills" ? "Read & install" : "Reveal & use"],
+          ["edit", credentialSelfService ? "Reveal & create" : "Read & edit"],
+        ].map(([value, label]) => (
           <button type="button" role="radio" key={value} aria-checked={level === value} aria-pressed={level === value} onClick={() => setLevel(value)}>{label}</button>
         ))}
       </div>
@@ -69,10 +74,16 @@ function ResourcePicker({ kind, resources, role, projectNames, onChange }: {
               );
             }) : <p className="mutedText">{resources.length ? "No matching items." : `No ${kind} to grant yet.`}</p>}
           </div>
-          <p className="fieldHint">{selected.length} individually selected.{write ? " Members can edit or delete granted items, and create items in granted projects. Creating elsewhere requires All access." : ""}</p>
-        </> : <p className="fieldHint">{write ? `Members can create, edit and delete ${kind}.` : `Members can read all ${kind}.`}</p>}
+          <p className="fieldHint">{selected.length} individually selected.{write ? credentialSelfService
+            ? " Members can also create credentials in granted projects."
+            : " Members can edit or delete granted items, and create items in granted projects. Creating elsewhere requires All access." : ""}</p>
+        </> : <p className="fieldHint">{write ? credentialSelfService
+          ? "Members can reveal all shared credentials and create credentials in any shared project."
+          : `Members can create, edit and delete ${kind}.` : `Members can read all ${kind}.`}</p>}
         {kind === "credentials" ? <p className="fieldHint warnHint">Read access lets members reveal and copy secret values.</p> : null}
-      </> : <p className="fieldHint">Hidden from members with this role.</p>}
+      </> : <p className="fieldHint">{credentialSelfService
+        ? "Members can create credentials in the default project and manage their own."
+        : "Hidden from members with this role."}</p>}
     </fieldset>
   );
 }
@@ -173,7 +184,7 @@ export function AccessRoles({ state, skills, credentials, projects, onSave, onDe
               <span>{role.description || "Custom workspace access"}</span>
               <span className="roleGrants">
                 <span><BookOpenText size={12} />{resourceSummary(role, "skills")}</span>
-                <span><KeyRound size={12} />{resourceSummary(role, "credentials")}</span>
+                <span><KeyRound size={12} />{resourceSummary(role, "credentials", state?.credential_self_service)}</span>
                 <span><MessageSquare size={12} />{boardAccessSummary(role)}</span>
               </span>
             </div>
@@ -204,7 +215,7 @@ export function AccessRoles({ state, skills, credentials, projects, onSave, onDe
             {shared ? <ProjectPicker projects={shared} role={draft} skills={grantableSkills} credentials={grantableCredentials} onChange={setDraft} /> : null}
             <div className="roleResourceGrid">
               <ResourcePicker kind="skills" resources={grantableSkills} role={draft} projectNames={projectNames} onChange={setDraft} />
-              <ResourcePicker kind="credentials" resources={grantableCredentials} role={draft} projectNames={projectNames} onChange={setDraft} />
+              <ResourcePicker kind="credentials" resources={grantableCredentials} role={draft} projectNames={projectNames} onChange={setDraft} credentialSelfService={state?.credential_self_service} />
             </div>
             <BoardPermissionPicker role={draft} onChange={setDraft} />
             <fieldset className="resourcePicker">
@@ -216,7 +227,7 @@ export function AccessRoles({ state, skills, credentials, projects, onSave, onDe
             </fieldset>
             {error ? <p className="inlineError" role="alert">{error}</p> : null}
             <div className="roleSaveBar">
-              <div><strong>Preview</strong><span>{resourceSummary(draft, "skills")} · {resourceSummary(draft, "credentials")} · {boardAccessSummary(draft)}</span></div>
+              <div><strong>Preview</strong><span>{resourceSummary(draft, "skills")} · {resourceSummary(draft, "credentials", state?.credential_self_service)} · {boardAccessSummary(draft)}</span></div>
               <Button type="button" variant="ghost" disabled={busy} onClick={() => setDraft(null)}>Cancel</Button>
               <Button type="submit" variant="default" disabled={busy || !draft.name.trim()}><Check size={14} />{busy ? "Saving…" : "Save role"}</Button>
             </div>

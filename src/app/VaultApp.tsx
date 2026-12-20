@@ -142,7 +142,10 @@ export function VaultApp({
       .map((row) => ({ id: row.id, email: row.email, created_at: row.created_at, status: "pending" as const })),
   ].sort((a, b) => b.created_at.localeCompare(a.created_at)), [memberRows, invitationRows]);
   const activeAPIKeys = apiKeys.filter((key) => !key.revoked_at && (!key.expires_at || new Date(key.expires_at).getTime() > Date.now()));
-  const permittedKeyScopes = isWorkspaceOwner ? cliScopes : accessState?.role.scopes ?? [];
+  const roleScopes = accessState?.role.scopes ?? [];
+  const permittedKeyScopes = isWorkspaceOwner ? cliScopes : accessState?.credential_self_service
+    ? [...new Set([...roleScopes, "credentials:read", "credentials:write"])]
+    : roleScopes;
 
   const createAPIKey = useMutation(api.apiKeys.create);
   const revokeAPIKey = useMutation(api.apiKeys.revoke);

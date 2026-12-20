@@ -21,7 +21,7 @@ const scopeLabels: [string, string][] = [
 ];
 
 export function ApiKeysPage() {
-  const { sessionToken, activeAPIKeys, permittedKeyScopes, isWorkspaceOwner, runGuarded, notify, copyText } = useVault();
+  const { sessionToken, activeAPIKeys, permittedKeyScopes, isWorkspaceOwner, accessState, runGuarded, notify, copyText } = useVault();
   const createAPIKey = useMutation(api.apiKeys.create);
   const revokeAPIKey = useMutation(api.apiKeys.revoke);
   const [freshAPIKey, setFreshAPIKey] = useState("");
@@ -124,7 +124,7 @@ export function ApiKeysPage() {
             {scopeLabels.filter(([scope]) => permittedKeyScopes.includes(scope)).map(([scope, label]) => (
               <label key={scope} className="checkOption">
                 <input type="checkbox" checked={apiKeyScopes.includes(scope)} onChange={() => toggleAPIKeyScope(scope)} />
-                <span>{label}<small className="mono">{scope}</small></span>
+                <span>{scope === "credentials:write" && accessState?.credential_self_service && !isWorkspaceOwner ? "Manage own credentials" : label}<small className="mono">{scope}</small></span>
               </label>
             ))}
           </fieldset>

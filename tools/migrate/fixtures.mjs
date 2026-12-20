@@ -115,10 +115,14 @@ export async function generateGonvexExport(options = {}) {
   await makeKey("skill_fixturekey_revoked", owner, "skills:read", pgTime(now + 30 * day), pgTime(now - day));
 
   const sessionRows = [];
-  for (const [id, who, expires] of [["skill_fixturesession_live", owner, now + 20 * day], ["skill_fixturesession_expired", owner, now - 2 * day]]) {
+  for (const [id, who, expires] of [
+    ["skill_fixturesession_live", owner, now + 20 * day],
+    ["skill_fixturesession_expired", owner, now - 2 * day],
+    ["skill_fixturesession_member", member, now + 20 * day],
+  ]) {
     const token = `skv_sess_${b64url(random(32))}`;
     sessions[id] = token;
-    sessionRows.push({ id, owner_id: who, workspace_id: who, token_hash: await sha256(token), pending_only: false, created_at: pgTime(expires - 30 * day), expires_at: pgTime(expires), revoked_at: null });
+    sessionRows.push({ id, owner_id: who, workspace_id: owner, token_hash: await sha256(token), pending_only: false, created_at: pgTime(expires - 30 * day), expires_at: pgTime(expires), revoked_at: null });
   }
 
   const roleID = "skill_fixturerole_limited";

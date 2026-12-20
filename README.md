@@ -63,7 +63,15 @@ If neither `SKILLS_ALLOWED_EMAILS` nor `SKILLS_ALLOWED_DOMAINS` is set, only the
 
 ## Roles and permissions
 
-In **Team & access**, choose **Create role**, name the role, and select its permissions. Skills and credentials each have **No access**, **Read**, and **Read & edit** levels. Choose individual items or **All**, which includes future items. Read access to a credential includes revealing and copying its secret. Editing includes deletion; creating new items requires All access for that resource type.
+In **Team & access**, choose **Create role**, name the role, and select its permissions. Choose individual items, projects, or **All**, which includes future items. For credentials, role grants let members reveal and use shared credentials, and can allow creation in additional shared projects. The workspace owner can manage any workspace credential.
+
+### Create and manage your credentials
+
+Open **Credentials → New credential** in the shared workspace. Every active member can create in the default project and use **Edit** or **Delete** on credentials they created. Existing credentials without verified creator attribution stay under owner control. A credential's name is unique in the workspace, regardless of case.
+
+For the CLI, run `whagons-dev auth login` and choose **Authorize CLI** in the shared workspace. A manually created key needs `credentials:write` for set/delete and `credentials:read` for list/exec. Existing keys keep their original scopes. Use `credentials set NAME --value-stdin` to add or update a credential you created, `credentials set NEW_NAME --id ID --value-stdin` to rename it, and `credentials delete ID` to remove it. Get the ID from `credentials list`.
+
+See [the role migration instructions](docs/cloudflare/API.md#retire-a-broad-credential-grant) to narrow an existing grant.
 
 ### Projects
 
@@ -71,7 +79,7 @@ Every skill and credential belongs to one project. Each workspace starts with a 
 
 A role can grant whole projects as well as individual items. A project grant covers items added to the project later; **All** covers every shared project but never Personal. Members see only projects their role reaches. The owner creates, renames and deletes (empty) projects and moves items between them; `whagons-dev projects list` and `whagons-dev skills move <skill> <project>` do the same from the CLI.
 
-Select a role when inviting a Google account. Use the role selector beside an active member or pending invitation to change it. Changes also restrict previously created API keys on their next request. Members can create keys only within their current role and can always view and revoke their own keys. Separate permissions control viewing and revoking other workspace keys. Only the workspace owner can invite people, assign roles, or edit roles.
+Select a role when inviting a Google account. Use the role selector beside an active member or pending invitation to change it. Changes also restrict previously created API keys on their next request. Members can create keys for their current role and their own credential access, and can always view and revoke their own keys. Separate permissions control viewing and revoking other workspace keys. Only the workspace owner can invite people, assign roles, or edit roles.
 
 Existing memberships and pending invitations retain **Full access** during migration. New invitations require an explicit role choice. Full access is a built-in role; ownership and team administration remain with the owner. Assigned roles cannot be deleted until their members and pending invitations are reassigned.
 

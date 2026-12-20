@@ -2,8 +2,9 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Check, ChevronDown } from "lucide-react";
 import { resourceSummary, type AccessRole } from "../lib/access";
 
-export function RolePicker({ label, value, roles, disabled, placeholder = "Choose a role", onChange }: {
-  label: string; value: string; roles: AccessRole[]; disabled?: boolean; placeholder?: string; onChange: (id: string) => void;
+export function RolePicker({ label, value, roles, disabled, placeholder = "Choose a role", credentialSelfService, onChange }: {
+  label: string; value: string; roles: AccessRole[]; disabled?: boolean; placeholder?: string; credentialSelfService?: boolean;
+  onChange: (id: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [focused, setFocused] = useState(0);
@@ -35,7 +36,7 @@ export function RolePicker({ label, value, roles, disabled, placeholder = "Choos
       }
     }}>
       {roles.map((role, index) => <button key={role.id} type="button" role="option" aria-selected={role.id === value} tabIndex={index === focused ? 0 : -1} data-index={index} className="rolePickerOption" onClick={() => { onChange(role.id); close(); }}>
-        <span><strong>{role.name}</strong><small>{resourceSummary(role, "skills")} · {resourceSummary(role, "credentials")}</small></span>
+        <span><strong>{role.name}</strong><small>{resourceSummary(role, "skills")} · {resourceSummary(role, "credentials", credentialSelfService)}</small></span>
         {role.id === value && <Check size={16} />}
       </button>)}
     </div>}
