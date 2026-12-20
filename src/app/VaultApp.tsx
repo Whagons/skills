@@ -1,6 +1,7 @@
 // Signed-in vault: loads workspace data, exposes it through VaultContext and
 // renders the shell (sidebar, banners, toasts, command palette) around pages.
 import { useCallback, useEffect, useMemo, useState } from "react";
+import type { CredentialVisibility } from "../../shared/vault-api";
 import { Check, KeyRound, TerminalSquare, Users, X } from "lucide-react";
 import { api, backendFeatures, useConvex, useMutation, useSync } from "@backend";
 import { accessAPI, canAccess, type AccessState } from "../lib/access";
@@ -59,6 +60,7 @@ export function VaultApp({
 }) {
   const gonvex = useConvex();
   const [activeTab, setActiveTab] = useState<VaultTab>(() => readVaultTab(window.location.href));
+  const [credentialVisibility, setCredentialVisibility] = useState<CredentialVisibility>("personal");
   const [projectFilter, setProjectFilterState] = useState(() => readVaultProject(window.location.href));
   const [selectedSkillID, setSelectedSkillID] = useState(() => decodeURIComponent(window.location.hash.replace(/^#/, "")));
   const [selectedBoardThreadID, setSelectedBoardThreadID] = useState(() => readBoardThreadHash(window.location.href));
@@ -334,6 +336,8 @@ export function VaultApp({
     skills,
     skillRows,
     credentials,
+    credentialVisibility,
+    setCredentialVisibility,
     apiKeys,
     activeAPIKeys,
     teamMembers,

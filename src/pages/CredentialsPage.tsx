@@ -15,13 +15,13 @@ const emptyCredentialDraft: CredentialDraft = { id: "", name: "", summary: "", v
 export function CredentialsPage() {
   const vault = useVault();
   const { sessionToken, credentials, allowed, runGuarded, notify, copyText, projects, projectByID, projectFilter, isWorkspaceOwner, accessState, accessError, reloadProjects } = vault;
+  const { credentialVisibility: activeVisibility, setCredentialVisibility: setActiveVisibility } = vault;
   const getCredential = useMutation(api.credentials.get);
   const saveCredential = useMutation(api.credentials.save);
   const deleteCredential = useMutation(api.credentials.delete);
   const [query, setQuery] = useState("");
   const [credentialDraft, setCredentialDraft] = useState<CredentialDraft>(emptyCredentialDraft);
   const [draftProject, setDraftProject] = useState("");
-  const [activeVisibility, setActiveVisibility] = useState<CredentialVisibility>("personal");
   const [draftVisibility, setDraftVisibility] = useState<CredentialVisibility>("personal");
   const [editorOpen, setEditorOpen] = useState(false);
   const [credentialSaving, setCredentialSaving] = useState(false);
