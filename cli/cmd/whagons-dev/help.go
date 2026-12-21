@@ -6,7 +6,7 @@ import (
 )
 
 var helpGroups = map[string]bool{
-	"auth": true, "skills": true, "api-keys": true, "credentials": true, "startup": true, "projects": true, "roles": true, "team": true, "board": true, "msg": true,
+	"auth": true, "skills": true, "api-keys": true, "audit": true, "credentials": true, "startup": true, "projects": true, "roles": true, "team": true, "board": true, "msg": true,
 }
 
 // handleHelpRequest resolves help before command dispatch, so asking for help
@@ -99,6 +99,7 @@ SECRETS & ACCESS
   auth           Log in, check status, or log out
   credentials    List, store, or inject credentials
   api-keys       List or revoke API keys
+  audit          Review workspace audit events (owner only)
   roles          Inspect or manage access roles and grants
   team           List, invite, assign roles to, or remove team members
   board          Async message board for developers and agents (alias: msg)
@@ -121,7 +122,7 @@ user-owned skill directory.
 const helpTopics = `Available help topics
 
   setup  update  startup  daemon  auth  skills  projects  api-keys  credentials
-  roles  team  board  targets  environment  examples  version  all
+  audit  roles  team  board  targets  environment  examples  version  all
 
 Use: whagons-dev help <topic>
      whagons-dev help <group> <command>
@@ -222,7 +223,9 @@ const credentialsHelp = `CREDENTIAL COMMANDS
       [--inherit-env NAME[,NAME...]] -- <command> [args...]
 
 Exec uses a temporary private file by default and sets WHAGONS_CREDENTIAL_FILE.
-Use --via stdin when appropriate; --via env is compatibility mode.
+Use --via stdin when appropriate. The --via env option is for compatibility.
+Exec pipes child stdout and stderr and masks matching credential strings.
+Pass secrets inside the child. Avoid full-screen terminal apps.
 `
 
 const apiKeysHelp = `API KEY COMMANDS
@@ -231,6 +234,26 @@ const apiKeysHelp = `API KEY COMMANDS
   whagons-dev api-keys revoke <id>
 
 Create new keys through a Google-verified session in the Skills Vault.
+`
+
+const auditUsage = `  whagons-dev audit list [--limit N] [--before-id ID] [--action ACTION]
+      [--credential NAME] [--outcome ok|denied|error] [--masked] [--json]
+`
+
+const auditHelp = `AUDIT COMMANDS
+
+` + auditUsage + `
+Use a workspace owner key with the explicit audit:read scope. Browser login
+does not request that scope. To leave your usual CLI key in place, use
+WHAGONS_DEV_API_KEY for this invocation only.
+
+Events are newest first. Filters match exactly. Use --limit 1 to 100 (default
+25), then pass next_cursor to --before-id with the same filters. Credential
+events show whether the vault allowed access. They do not record what a
+command did afterward. Client labels are self-reported hints. --masked shows
+reads where the CLI reported masking output. No output samples are sent.
+
+  whagons-dev audit list --action credential.read --outcome denied
 `
 
 const rolesHelp = `ROLE COMMANDS
@@ -354,6 +377,7 @@ const fullReference = `ALL COMMANDS
   whagons-dev api-keys list
   whagons-dev api-keys revoke <id>
 
+` + auditUsage + `
   whagons-dev roles list
   whagons-dev roles show [<role-name-or-id>]
   whagons-dev roles create <name> [--description TEXT] [--scope SCOPE]
@@ -413,6 +437,8 @@ var helpPages = map[string]string{
 	"auth":        authHelp,
 	"credentials": credentialsHelp,
 	"api-keys":    apiKeysHelp,
+	"audit":       auditHelp,
+	"audit list":  auditHelp,
 	"roles":       rolesHelp,
 	"team":        teamHelp,
 	"board":       boardHelp,

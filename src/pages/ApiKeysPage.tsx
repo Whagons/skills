@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { ChevronDown, Clipboard, KeyRound, TerminalSquare } from "lucide-react";
-import { api, useMutation } from "@backend";
+import { api, backendFeatures, useMutation } from "@backend";
 import { useVault } from "../app/context";
 import { Button } from "../components/ui/button";
 import { EmptyState, Field, PageHeader, Section } from "../components/common";
@@ -17,12 +17,14 @@ const scopeLabels: [string, string][] = [
   ["credentials:manage-shared", "Manage shared credentials"],
   ["board:read", "Read message board"],
   ["board:write", "Post & claim board threads"],
+  ["audit:read", "Read workspace audit metadata"],
   ["keys:read", "List API keys"],
   ["keys:revoke", "Revoke other keys"],
 ];
 
 export function ApiKeysPage() {
   const { sessionToken, activeAPIKeys, permittedKeyScopes, isWorkspaceOwner, accessState, runGuarded, notify, copyText } = useVault();
+  const keyScopes = isWorkspaceOwner && backendFeatures.accessLog ? [...permittedKeyScopes, "audit:read"] : permittedKeyScopes;
   const createAPIKey = useMutation(api.apiKeys.create);
   const revokeAPIKey = useMutation(api.apiKeys.revoke);
   const [freshAPIKey, setFreshAPIKey] = useState("");
@@ -48,7 +50,7 @@ export function ApiKeysPage() {
       const result = await createAPIKey({
         sessionToken,
         name,
-        scopes: apiKeyScopes.filter(scope => permittedKeyScopes.includes(scope)),
+        scopes: apiKeyScopes.filter(scope => keyScopes.includes(scope)),
         expires_in_days: neverExpires ? 0 : Number(apiKeyExpiry),
         never_expires: neverExpires,
       }) as CreateAPIKeyResult;
@@ -122,7 +124,7 @@ export function ApiKeysPage() {
           </Field>
           <fieldset className="scopeGrid">
             <legend className="fieldLabel">Permissions</legend>
-            {scopeLabels.filter(([scope]) => permittedKeyScopes.includes(scope)).map(([scope, label]) => (
+            {scopeLabels.filter(([scope]) => keyScopes.includes(scope)).map(([scope, label]) => (
               <label key={scope} className="checkOption">
                 <input type="checkbox" checked={apiKeyScopes.includes(scope)} onChange={() => toggleAPIKeyScope(scope)} />
                 <span>{scope === "credentials:write" && accessState?.credential_self_service && !isWorkspaceOwner ? "Write credentials within your access" : label}<small className="mono">{scope}</small></span>
@@ -130,7 +132,7 @@ export function ApiKeysPage() {
             ))}
           </fieldset>
           <div className="formActions">
-            <Button type="submit" variant="default" disabled={busy || !apiKeyScopes.some(scope => permittedKeyScopes.includes(scope))}>
+            <Button type="submit" variant="default" disabled={busy || !apiKeyScopes.some(scope => keyScopes.includes(scope))}>
               <KeyRound size={14} />
               Create key
             </Button>

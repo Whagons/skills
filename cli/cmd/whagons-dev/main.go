@@ -94,7 +94,8 @@ type CredentialMeta struct {
 
 type Credential struct {
 	CredentialMeta
-	Value string `json:"value"`
+	Value   string `json:"value"`
+	AuditID int64  `json:"audit_id,omitempty"`
 }
 
 type DeleteResult struct {
@@ -183,6 +184,10 @@ func run(args []string) error {
 		}
 		return withClient(func(client *Client, apiKey string, _ Config) error {
 			return runSkills(client, apiKey, command, rest)
+		})
+	case "audit":
+		return withClient(func(client *Client, apiKey string, _ Config) error {
+			return runAudit(client, apiKey, command, rest)
 		})
 	case "api-keys":
 		return withClient(func(client *Client, apiKey string, _ Config) error {
@@ -656,7 +661,7 @@ func runCredentials(client *Client, apiKey, command string, args []string) error
 			return err
 		}
 		var credential Credential
-		params := map[string]any{"apiKey": apiKey}
+		params := map[string]any{"apiKey": apiKey, "client": credentialExecClient()}
 		if options.ByID {
 			params["id"] = options.Name
 		} else {
@@ -673,8 +678,6 @@ func runCredentials(client *Client, apiKey, command string, args []string) error
 			return err
 		}
 		cmd := exec.Command(options.Command[0], options.Command[1:]...)
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
 		cmd.Stdin = os.Stdin
 		cmd.Env = childEnv
 		switch options.Via {
@@ -693,7 +696,11 @@ func runCredentials(client *Client, apiKey, command string, args []string) error
 		default:
 			return fmt.Errorf("unsupported credential delivery mode %q", options.Via)
 		}
-		return cmd.Run()
+		masked, err := runWithCredentialRedaction(cmd, credential.Value, os.Stdout, os.Stderr)
+		if masked && credential.AuditID > 0 {
+			client.reportCredentialMask(apiKey, credential.AuditID)
+		}
+		return err
 	default:
 		usage()
 		return fmt.Errorf("unknown credentials command: %s", command)

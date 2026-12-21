@@ -376,11 +376,16 @@ request metadata only; the code never logs arguments.
 **Access log page (decision).** A single owner-only page, "Access log", lists
 recent credential reads: when, who, through which API key or the browser,
 which secret, and whether the read was allowed or denied. It can be filtered
-by person, API key and secret, and nothing more. A denied read by name is
+by person, API key, secret and reported output masking. A denied read by name is
 recorded against the credential's ID when the name exists in the caller's
 workspace, so the secret filter finds it. The page is backed by
 `audit.credentialReads`; `audit.list` returns the full event stream for the
-owner.
+owner. The separate `agent.audit.list` projection requires an owner-created key
+with an explicit `audit:read` scope. Browser CLI authorization and role grants
+never add this scope. Caller labels and output masking flags are best-effort
+client reports. The server derives the actor and API key from authentication.
+Only the key that made the read can flag it. Unknown credential selectors are
+omitted from new audit rows.
 
 ### 5.6 Revocation
 

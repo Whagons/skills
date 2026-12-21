@@ -3,7 +3,7 @@
 // strings. See docs/cloudflare/DESIGN.md §2.2 and §4.4.
 
 import {
-  ALL_SCOPES, Ctx, DEFAULT_GOOGLE_CLIENT_ID, LIMITS, PENDING_ERROR, SCOPES, type Access, type AccessRole, type Caller, type Identity, type Item, type Row,
+  ALL_SCOPES, AUDIT_READ, Ctx, DEFAULT_GOOGLE_CLIENT_ID, LIMITS, PENDING_ERROR, SCOPES, type Access, type AccessRole, type Caller, type Identity, type Item, type Row,
   allows, allowsCreate, callerAny, callerRole, ensureProjects, fullAccess, identityAllowed, identityRole, isOwner, normalizeScopes, parseRole,
   randomProjectID, readRole, requireAccess, roleAllows, roleGrants, scopedID, verifyAPIKey, verifySession, verifySessionIdentity,
 } from "./context";
@@ -525,26 +525,37 @@ function deleteCredential(c: Ctx, caller: Caller, rawID: unknown) {
 
 // Credential reads are audited whether they succeed or fail.
 async function auditedRead<T extends { id: string; name: string }>(c: Ctx, args: Args, read: () => Promise<T>): Promise<T> {
+  // A client hint is untrusted metadata. Never persist argv or free-form labels.
+  const client = args.apiKey && ["cli:exec", "cli:exec:codex", "cli:exec:claude"].includes(s(args.client))
+    ? s(args.client) : "";
   try {
     const credential = await read();
-    c.audit({ action: "credential.read", targetType: "credential", targetID: credential.id, targetName: credential.name });
+    c.audit({ action: "credential.read", client, targetType: "credential", targetID: credential.id, targetName: credential.name });
+    if (client) {
+      // The Durable Object serializes handlers. No await between insert and id.
+      const audit_id = c.one<{ id: number }>("select last_insert_rowid() as id")?.id;
+      return { ...credential, audit_id };
+    }
     return credential;
   } catch (error) {
     const status = error instanceof VaultError ? error.status : 500;
     // Resolve a by-name request to the credential's ID (and canonical name)
     // in the caller's workspace so the access log can be filtered by secret.
-    let targetID = s(args.id).trim();
-    let targetName = s(args.name).trim();
-    if (c.actor?.workspace && (targetID || targetName)) {
-      const row = c.one<{ id: string; name: string }>(
-        "select id, name from skill_credentials where owner_id = ? and ((? <> '' and id = ?) or (? <> '' and name_key = ?)) limit 1",
-        c.actor.workspace, targetID, targetID, targetName, targetName.toLowerCase(),
-      );
-      if (row) [targetID, targetName] = [row.id, row.name];
-    }
+    const id = s(args.id).trim();
+    const name = s(args.name).trim().toLowerCase();
+    // Only canonical metadata belongs in the log. A mistyped selector could
+    // itself be a secret. Never attribute a failure to another user's private item.
+    const row = c.actor?.workspace && (id || name) ? c.one<{ id: string; name: string }>(
+      `select id, name from skill_credentials where owner_id = ?
+         and ((? <> '' and id = ?) or (? = '' and name_key = ?))
+         and (visibility = 'shared' or created_by = ?)
+         and (? = '' or visibility = ?) order by visibility desc limit 1`,
+      c.actor.workspace, id, id, id, name, c.actor.id, s(args.visibility), s(args.visibility),
+    ) : null;
     c.audit({
-      action: "credential.read", outcome: status === 401 || status === 403 ? "denied" : "error", targetType: "credential",
-      targetID: targetID.slice(0, 240), targetName: targetName.slice(0, 120), detail: error instanceof Error ? error.message : "",
+      action: "credential.read", client, outcome: status === 401 || status === 403 ? "denied" : "error", targetType: "credential",
+      targetID: row?.id, targetName: row?.name,
+      detail: status === 404 ? "credential not found" : status === 403 || status === 401 ? "access denied" : "credential read failed",
     });
     throw error;
   }
@@ -578,7 +589,7 @@ async function createAPIKey(c: Ctx, workspace: string, createdBy: string, args: 
     workspace, now,
   )?.n ?? 0);
   if (active >= LIMITS.maxWorkspaceKeys) throw new VaultError(`active api key limit reached (${LIMITS.maxWorkspaceKeys})`);
-  let scopes = normalizeScopes(args.scopes);
+  let scopes = normalizeScopes(args.scopes, createdBy === workspace);
   if (!scopes.length) scopes = [SCOPES.skillsRead];
   let expiresAt: string | null = null;
   if (args.never_expires !== true) {
@@ -1143,9 +1154,9 @@ export const FUNCTIONS: Record<string, FunctionDef> = {
     const identity = await verifySessionIdentity(c, args.sessionToken);
     if (identity.pendingOnly) throw deny(PENDING_ERROR);
     const role = identityRole(c, identity);
-    let scopes = normalizeScopes(args.scopes);
+    let scopes = normalizeScopes(args.scopes, isOwner(identity));
     if (!scopes.length) scopes = [SCOPES.skillsRead];
-    if (scopes.some((scope) => scope !== SCOPES.credentialsRead && scope !== SCOPES.credentialsWrite && !role.scopes.includes(scope))) {
+    if (scopes.some((scope) => scope !== AUDIT_READ && scope !== SCOPES.credentialsRead && scope !== SCOPES.credentialsWrite && !role.scopes.includes(scope))) {
       throw deny("requested key permissions exceed your role");
     }
     return createAPIKey(c, identity.workspaceID, identity.ownerID, args);
@@ -1340,7 +1351,7 @@ export const FUNCTIONS: Record<string, FunctionDef> = {
     const limit = Math.min(Math.max(Math.trunc(Number(args.limit) || 100), 1), 500);
     const before = s(args.before) || "9999";
     return c.all(
-      `select id, at, actor_id, actor_email, via, api_key_id, action, target_type, target_id, target_name, outcome, detail, ip, user_agent
+      `select id, at, actor_id, actor_email, via, api_key_id, client, output_masked, action, target_type, target_id, target_name, outcome, detail, ip, user_agent
        from audit_events where workspace_id = ? and at < ? order by at desc, id desc limit ?`,
       identity.workspaceID, before, limit,
     );
@@ -1356,20 +1367,51 @@ export const FUNCTIONS: Record<string, FunctionDef> = {
     const key = s(args.api_key_id).trim();
     const credential = s(args.credential_id).trim();
     const before = s(args.before) || "9999";
+    const maskedOnly = args.masked_only === true;
     return c.all(
-      `select e.id, e.at, e.actor_id, e.actor_email, e.via, e.api_key_id, coalesce(k.name, '') as api_key_name,
+      `select e.id, e.at, e.actor_id, e.actor_email, e.via, e.api_key_id, e.client, e.output_masked, coalesce(k.name, '') as api_key_name,
               coalesce(k.prefix, '') as api_key_prefix, e.target_id as credential_id, e.target_name as credential_name,
               case e.outcome when 'ok' then 'allowed' when 'denied' then 'denied' else 'failed' end as result,
               e.detail, e.ip
        from audit_events e left join skill_api_keys k on k.id = e.api_key_id and k.owner_id = e.workspace_id
-       where e.workspace_id = ? and e.action = 'credential.read' and e.at < ?
+       where e.workspace_id = ? and e.action = 'credential.read' and e.at < ? and (? = 0 or e.output_masked = 1)
          and (? = '' or lower(e.actor_email) = ?) and (? = '' or e.api_key_id = ?) and (? = '' or e.target_id = ?)
        order by e.at desc, e.id desc limit ?`,
-      identity.workspaceID, before, actor, actor, key, key, credential, credential, limit,
+      identity.workspaceID, before, maskedOnly ? 1 : 0, actor, actor, key, key, credential, credential, limit,
     );
   } },
 
   // Agent (API key) functions.
+
+  "agent.audit.list": { kind: "query", handler: async (c, args) => {
+    const key = await verifyAPIKey(c, args.apiKey, AUDIT_READ);
+    if (key.createdBy !== key.workspace) throw deny("only the workspace owner can read the audit log");
+    const limit = args.limit ?? 25;
+    const before = args.before_id ?? Number.MAX_SAFE_INTEGER;
+    if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 100) {
+      throw new VaultError("limit must be an integer between 1 and 100");
+    }
+    if (typeof before !== "number" || !Number.isSafeInteger(before) || before < 1) {
+      throw new VaultError("before_id must be a positive safe integer");
+    }
+    const action = s(args.action).trim();
+    const outcome = s(args.outcome).trim();
+    const credential = s(args.credential).trim();
+    if (outcome && !["ok", "denied", "error"].includes(outcome)) throw new VaultError("invalid audit outcome");
+    // This projection intentionally excludes details, key prefixes, IPs, headers
+    // and user agents. The cursor is stable across simultaneous events.
+    const events = c.all<{ id: number }>(
+      `select e.id, e.at, e.actor_email, e.via, e.api_key_id, coalesce(k.name, '') as key_name,
+              e.action, e.target_type, e.target_name, e.outcome, e.client, e.output_masked
+       from audit_events e left join skill_api_keys k on k.id = e.api_key_id and k.owner_id = e.workspace_id
+       where e.workspace_id = ? and e.id < ?
+         and (? = '' or e.action = ?) and (? = '' or e.outcome = ?) and (? = 0 or e.output_masked = 1)
+         and (? = '' or (e.target_type = 'credential' and e.target_name = ?))
+       order by e.id desc limit ?`,
+      key.workspace, before, action, action, outcome, outcome, args.masked_only === true ? 1 : 0, credential, credential, limit + 1,
+    );
+    return { events: events.slice(0, limit), next_cursor: events.length > limit ? events[limit - 1].id : null };
+  } },
 
   "agent.skills.list": { kind: "query", handler: async (c, args) => {
     const key = await verifyAPIKey(c, args.apiKey, SCOPES.skillsRead);
@@ -1441,6 +1483,21 @@ export const FUNCTIONS: Record<string, FunctionDef> = {
   "agent.credentials.get": { kind: "query", handler: (c, args) => auditedRead(c, args, async () => {
     return getCredential(c, await credentialCaller(c, args, true, SCOPES.credentialsRead), args);
   }) },
+
+  // A cooperative client can only flag its own successful CLI read. Never
+  // receive child output, a command, a secret, or a client-supplied target.
+  "agent.credentials.reportMask": { kind: "mutation", handler: async (c, args) => {
+    const key = await verifyAPIKey(c, args.apiKey, SCOPES.credentialsRead);
+    const id = args.audit_id;
+    if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1) throw new VaultError("invalid audit id");
+    c.run(
+      `update audit_events set output_masked = 1
+       where id = ? and workspace_id = ? and api_key_id = ? and via = 'api_key'
+         and action = 'credential.read' and outcome = 'ok' and client <> '' and output_masked = 0`,
+      id, key.workspace, key.keyID,
+    );
+    return { ok: true };
+  } },
 
   "agent.credentials.save": { kind: "mutation", handler: async (c, args) =>
     saveCredential(c, await credentialCaller(c, args, true, SCOPES.credentialsWrite), args) },
