@@ -690,12 +690,12 @@ const handlers: Record<string, (args: Args) => unknown> = {
     return credentialRow(credential);
   },
   "credentials.delete": (args) => { credentials.splice(credentials.findIndex((item) => item.id === args.id), 1); return { deleted: true }; },
-  "audit.credentialReads": () => [
-    { id: 5, at: ago(12), actor_email: OWNER_EMAIL, via: "api_key", api_key_id: "k1", api_key_name: "Whagons Dev CLI (MacBook)", api_key_prefix: "skv_a81f", credential_id: "cr_coolify", credential_name: "coolify-whagons", result: "allowed", detail: "" },
+  "audit.credentialReads": (args) => [
+    { id: 5, client: "cli:exec:codex", output_masked: 1, at: ago(12), actor_email: OWNER_EMAIL, via: "api_key", api_key_id: "k1", api_key_name: "Whagons Dev CLI (MacBook)", api_key_prefix: "skv_a81f", credential_id: "cr_coolify", credential_name: "coolify-whagons", result: "allowed", detail: "" },
     { id: 4, at: ago(95), actor_email: "dev@whagons.com", via: "api_key", api_key_id: "k3", api_key_name: "dev laptop", api_key_prefix: "skv_77de", credential_id: "cr_stripe", credential_name: "stripe", result: "denied", detail: "your role does not allow access to this item" },
     { id: 3, at: ago(60 * 7), actor_email: OWNER_EMAIL, via: "session", api_key_id: "", api_key_name: "", api_key_prefix: "", credential_id: "cr_r2", credential_name: "cloudflare-r2-whagons-backups", result: "allowed", detail: "" },
     { id: 2, at: ago(60 * 30), actor_email: "dev@whagons.com", via: "api_key", api_key_id: "k3", api_key_name: "dev laptop", api_key_prefix: "skv_77de", credential_id: "cr_coolify", credential_name: "coolify-whagons", result: "allowed", detail: "" },
-  ],
+  ].filter((row) => !args.masked_only || row.output_masked === 1),
   "projects.list": () => projects
     .filter((project) => isOwner || (!project.personal && (memberRole().project_ids ?? []).includes(project.id)) || (!project.personal && visibleSkills().some((skill) => skill.project_id === project.id)))
     .map((project) => ({ ...project, skill_count: skills.filter((skill) => skill.project_id === project.id).length, credential_count: credentials.filter((credential) => credential.project_id === project.id).length })),

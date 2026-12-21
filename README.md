@@ -267,6 +267,39 @@ whagons-dev credentials delete <id>
 
 `credentials exec` writes the credential to a temporary mode-`0600` file, exposes its path as `WHAGONS_CREDENTIAL_FILE` and `<NAME>_FILE`, and deletes it after the child exits. The child receives a minimal non-secret environment. Use `--inherit-env NAME[,NAME...]` for additional non-secret variables, `--via stdin` for stdin delivery, or the explicit compatibility mode `--via env` for flattened credential variables.
 
+#### Output masking and access history
+
+Keep credential values inside the child. Let the program read the private file
+or its environment directly. Avoid shell tracing, verbose authentication logs,
+printing entire API responses and passing credentials in command arguments.
+
+`whagons-dev credentials exec` filters stdout and stderr automatically before
+forwarding them. It replaces the exact credential, JSON string values, long
+integer codes and common multiline and escaped forms with `[REDACTED]`.
+This applies to pipes too. Perform intentional handoffs inside the child.
+Matching bytes in binary streams and short, ordinary strings can be replaced.
+Piped output may affect interactive programs. This does not cover arbitrary
+encodings, other credentials returned by a service, file writes or screenshots.
+
+The owner can filter **Access log** by **Masked output only**. A matching CLI
+reports just the audit row ID to a compatible server. No command, environment
+values or output samples are submitted. A missing flag is inconclusive if
+offline, using an older CLI, or already masking inside the child.
+
+For terminal access, use **API keys** to create a short-lived owner key with
+only **Read workspace audit metadata** selected. Supply it through your secret
+manager for this invocation. Regular CLI login does not request this scope.
+
+```sh
+whagons-dev audit list --masked
+whagons-dev audit list --action credential.read --outcome denied
+whagons-dev audit list --limit 25 --json
+```
+
+Actor and API key are authenticated. CLI, Codex and Claude labels are hints
+based on the calling environment. Use separate named keys for separate devices.
+
+
 ### Progressive disclosure
 
 Put the trigger, permission boundaries, required checks, and common decisions in `SKILL.md`. Give each optional procedure a relative path, a condition for reading it and a heading for people using the single-file version. For example, “If verification fails, read `references/recovery.md` (Recovery in single-file copies).”

@@ -77,7 +77,7 @@ expected="$(jq -r --arg id "$cred_id" '.secrets[$id]' "$work/material.json" | tr
 got="$(cli credentials exec fixture-credential-0 -- sh -c 'tr -d "\n" < "$WHAGONS_CREDENTIAL_FILE" | sha256sum | cut -d" " -f1')"
 [ "$got" = "$expected" ] || fail "credentials exec delivered a different value"
 printf '%s' '{"fixture":"e2e"}' | cli credentials set e2e-credential --summary "e2e" --value-stdin
-cli credentials list | grep -q '^e2e-credential' || fail "credentials set"
+cli credentials list | grep '^e2e-credential' >/dev/null || fail "credentials set"
 
 step "ordinary member credentials from the default workspace"
 member_session="$(jq -r .sessions.skill_fixturesession_member "$work/material.json")"
@@ -136,8 +136,20 @@ cmp "$work/bundle/references/release.md" "$HOME/.gemini/config/skills/bundle/ref
 cli skills show agents bundle
 cmp "$work/bundle/references/release.md" "$HOME/.agents/skills/bundle/references/release.md"
 
-step "board: post handoff, inbox discovery, claim, reply --resolve, daemon cache & hook"
 owner_session="$(jq -r .sessions.skill_fixturesession_live "$work/material.json")"
+step "credentials exec masks both streams and flags the read for the owner"
+audit_key="$(curl -fsS -X POST "$url/api/apiKeys.create" \
+  -H "Authorization: Bearer $owner_session" -H 'content-type: application/json' \
+  -d '{"name":"E2E audit only","scopes":["audit:read"]}' | jq -er '.result.apiKey')"
+# Only the disposable synthetic fixture is used. Keep the outputs out of CI logs.
+cli credentials exec e2e-credential -- sh -c 'cat "$WHAGONS_CREDENTIAL_FILE"; cat "$WHAGONS_CREDENTIAL_FILE" >&2' >"$work/masked.out" 2>"$work/masked.err"
+for stream in out err; do
+  [ "$(cat "$work/masked.$stream")" = '[REDACTED]' ] || fail "unmasked $stream"
+done
+WHAGONS_DEV_API_KEY="$audit_key" cli audit list --credential e2e-credential --masked --json | \
+  jq -e '(.events | length) == 1 and .events[0].output_masked == 1 and .events[0].action == "credential.read"' >/dev/null || fail "missing mask report"
+
+step "board: post handoff, inbox discovery, claim, reply --resolve, daemon cache & hook"
 board_owner_key="$(curl -fsS -X POST "$url/api/apiKeys.create" \
   -H "Authorization: Bearer $owner_session" -H 'content-type: application/json' \
   -d '{"name":"E2E Board Owner","scopes":["skills:read","skills:write","credentials:read","credentials:write","keys:read","keys:revoke","board:read","board:write"]}' | jq -r '.result.apiKey')"

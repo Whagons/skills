@@ -248,6 +248,12 @@ export const MIGRATIONS: string[][] = [
     `create unique index skill_credentials_shared_name on skill_credentials(owner_id, name_key) where visibility = 'shared'`,
     `create unique index skill_credentials_personal_name on skill_credentials(owner_id, created_by, name_key) where visibility = 'personal'`,
   ],
+  // v6: optional client hint on credential reads. Existing rows stay unlabeled.
+  [
+    `alter table audit_events add column client text not null default ''`,
+    `alter table audit_events add column output_masked integer not null default 0`,
+    `create index audit_events_by_workspace_id on audit_events(workspace_id, id)`,
+  ],
 ];
 
 // Tables carried in import/export bundles, plus the derived columns the vault

@@ -242,10 +242,10 @@ export class Vault extends DurableObject<Env> {
         c.run("delete from audit_events");
         for (const event of input.audit as Array<Record<string, unknown>>) {
           c.run(
-            `insert into audit_events (at, workspace_id, actor_id, actor_email, via, api_key_id, action, target_type, target_id, target_name, outcome, detail, ip, user_agent, cf_ray)
-             values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            ...["at", "workspace_id", "actor_id", "actor_email", "via", "api_key_id", "action", "target_type", "target_id", "target_name", "outcome", "detail", "ip", "user_agent", "cf_ray"]
-              .map((key) => String(event[key] ?? "")),
+            `insert into audit_events (at, workspace_id, actor_id, actor_email, via, api_key_id, action, target_type, target_id, target_name, outcome, detail, ip, user_agent, cf_ray, client, output_masked)
+             values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            ...["at", "workspace_id", "actor_id", "actor_email", "via", "api_key_id", "action", "target_type", "target_id", "target_name", "outcome", "detail", "ip", "user_agent", "cf_ray", "client"]
+              .map((key) => String(event[key] ?? "")), event.output_masked === 1 ? 1 : 0,
           );
         }
       }

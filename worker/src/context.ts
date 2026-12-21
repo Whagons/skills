@@ -33,6 +33,9 @@ export const SCOPES = {
   boardRead: "board:read",
   boardWrite: "board:write",
 } as const;
+// Audit access belongs only to explicitly opted-in owner keys. It is not
+// a role scope and must not change the meaning of existing full-access keys.
+export const AUDIT_READ = "audit:read";
 export const ALL_SCOPES: string[] = Object.values(SCOPES);
 
 export const LIMITS = {
@@ -74,6 +77,7 @@ export type AuditEvent = {
   targetID?: string;
   targetName?: string;
   detail?: string;
+  client?: string;
 };
 
 // Per-call context: SQL access, configuration and the authenticated actor.
@@ -132,11 +136,11 @@ export class Ctx {
     const actor = this.actor;
     const email = actor && actor.via !== "admin" ? this.one<{ email: string }>("select email from skill_users where owner_id = ?", actor.id)?.email ?? "" : "";
     this.run(
-      `insert into audit_events (at, workspace_id, actor_id, actor_email, via, api_key_id, action, target_type, target_id, target_name, outcome, detail, ip, user_agent, cf_ray)
-       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `insert into audit_events (at, workspace_id, actor_id, actor_email, via, api_key_id, action, target_type, target_id, target_name, outcome, detail, ip, user_agent, cf_ray, client)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       nowISO(), actor?.workspace ?? "", actor?.id ?? "", email, actor?.via ?? "", actor?.keyID ?? "",
       event.action, event.targetType ?? "", event.targetID ?? "", event.targetName ?? "", event.outcome ?? "ok",
-      (event.detail ?? "").slice(0, 300), this.meta.ip.slice(0, 64), this.meta.userAgent.slice(0, 200), this.meta.ray.slice(0, 64),
+      (event.detail ?? "").slice(0, 300), this.meta.ip.slice(0, 64), this.meta.userAgent.slice(0, 200), this.meta.ray.slice(0, 64), event.client ?? "",
     );
   }
 }
@@ -430,13 +434,13 @@ export async function requireAccess(
   throw deny(name ? "your role does not allow creating items" : "your role does not allow access to this item");
 }
 
-export function normalizeScopes(requested: unknown): string[] {
+export function normalizeScopes(requested: unknown, ownerKey = false): string[] {
   const list = Array.isArray(requested) ? requested : [];
   const unique = new Set<string>();
   for (const raw of list) {
     const scope = String(raw ?? "").trim().toLowerCase();
     if (!scope) continue;
-    if (!ALL_SCOPES.includes(scope)) throw new VaultError(`unsupported api key scope ${JSON.stringify(scope)}`);
+    if (!(ownerKey && scope === AUDIT_READ) && !ALL_SCOPES.includes(scope)) throw new VaultError(`unsupported api key scope ${JSON.stringify(scope)}`);
     unique.add(scope);
   }
   return [...unique].sort();

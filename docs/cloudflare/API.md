@@ -68,7 +68,7 @@ curl -sS -X POST $API/api/agent.skills.get \
 ```
 
 Prefer `whagons-dev credentials exec <name> -- <command>` over calling
-`agent.credentials.get` yourself, so values never reach a terminal or log.
+`agent.credentials.get` yourself, so the child receives the credential privately and the CLI can mask matching output.
 
 ## Agent functions (API key)
 
@@ -89,7 +89,9 @@ requirements.
 | `agent.skills.upload` | `skills:write` | `name`, `content`, optional `id`, `summary`, `publish`, `project` (name or id; also `project_id`), `resolves` (feedback ids) | skill plus `warnings: string[]`. `publish: true` from an owner-created key goes live; anything else is a pending proposal. Members cannot change a published skill. Passes the publish gate (below). `resolves` marks those reports on this skill fixed in the same write (published writes only; a proposal returns a warning instead). |
 | `agent.skills.delete` | `skills:write` | `id` | `{deleted}`. Owner-created keys only. |
 | `agent.credentials.list` | `credentials:read` | optional `visibility` (`personal` or `shared`) | metadata, including visibility. |
-| `agent.credentials.get` | `credentials:read` | `id` or `name`, optional `visibility` | metadata plus value. Name lookup favors an authorized shared entry, then the caller’s personal entry. The owner can use IDs to access other members’ personal entries. Every read is audited. |
+| `agent.audit.list` | `audit:read` | optional `limit` (1–100, default 25), `before_id`, `action`, `outcome`, `credential`, `masked_only` | Owner-created key only. Returns `{events, next_cursor}`, newest ID first. Use the cursor as the next exclusive `before_id` with the same exact filters. Omits raw details, IP addresses, user agents and key prefixes. |
+| `agent.credentials.reportMask` | `credentials:read` | `audit_id` | Marks the caller's own successful CLI read with `output_masked = 1`. Idempotent. A client report is a hint, not proof of what was displayed. |
+| `agent.credentials.get` | `credentials:read` | `id` or `name`, optional `visibility`, `client` | metadata plus value. Name lookup favors an authorized shared entry, then the caller’s personal entry. The owner can use IDs to access other members’ personal entries. Every read is audited. A recognized client hint (`cli:exec`, `cli:exec:codex`, `cli:exec:claude`) also returns an integer `audit_id` on success. |
 | `agent.credentials.save` | `credentials:write` | `name`, `value`, optional `id`, `summary`, `visibility`, `project`, `create_only` | metadata. New entries default to personal for members and shared for owners. Set `visibility: "shared"` with a personal ID to promote it. Names are case-insensitive and unique within each creator’s personal entries or across the shared workspace. |
 | `agent.credentials.delete` | `credentials:write` | `id` | `{deleted}` |
 | `agent.apiKeys.list` | `keys:read` | — | `[{id, name, prefix, created_at, expires_at, revoked_at?, scopes, created_by?}]` |
@@ -222,7 +224,7 @@ Applies to every skill write (`skills.save`, `agent.skills.upload`) and to
 | `settings.get`, `settings.save` (`banned_terms: string[]`) | | Owner only. Returns `{banned_terms}`. At most 200 terms of up to 100 characters; duplicates (case-insensitive) are dropped. |
 | `skills.sync`, `apiKeys.sync`, `credentials.sync`, `team.membersSync`, `team.invitationsSync` | `ownerId` | Owner-only collections; the UI polls them. No secret columns. |
 | `audit.list` | optional `limit` (≤ 500), `before` (ISO time) | Owner only. Every audit event, newest first. |
-| `audit.credentialReads` | optional `actor_email`, `api_key_id`, `credential_id`, `limit`, `before` | Owner only. Credential reads with `result` = `allowed` / `denied` / `failed`. Backs the Access log page. |
+| `audit.credentialReads` | optional `actor_email`, `api_key_id`, `credential_id`, `limit`, `before`, `masked_only` | Owner only. Credential reads with `result` = `allowed` / `denied` / `failed`. Backs the Access log page. |
 
 ## Operator endpoints
 
